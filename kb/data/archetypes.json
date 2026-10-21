@@ -1,0 +1,739 @@
+{
+ "Agent 1 - Translator": {
+  "name": "Agent 1 - Translator",
+  "slug": "Agent 1 - Translator",
+  "description": "Agent 1 - Translator: raw process description (envelope JSON) -> structured process + BPMN 2.0 XML + SVG, returned as the standard response envelope. Validate-and-repair loop included.",
+  "endpoint_name": "agent1-translator",
+  "tags": [
+   "bpmn",
+   "translator",
+   "agent1"
+  ],
+  "nodes": [
+   {
+    "id": "Webhook-A1in",
+    "type": "Webhook",
+    "variant": "eb561ef21f3d",
+    "display_name": "Webhook (orchestrator in)",
+    "show_node": true,
+    "selected_output": null,
+    "selected": false,
+    "last_updated": null,
+    "params": {
+     "curl": "CURL_WEBHOOK",
+     "endpoint": "BACKEND_URL"
+    },
+    "position": {
+     "x": 0,
+     "y": 40
+    }
+   },
+   {
+    "id": "ChatInput-A1in",
+    "type": "ChatInput",
+    "variant": "7a26c54d89ed",
+    "display_name": "Chat Input",
+    "show_node": false,
+    "selected_output": null,
+    "selected": false,
+    "last_updated": null,
+    "params": {
+     "sender": "User",
+     "should_store_message": false
+    },
+    "position": {
+     "x": 0,
+     "y": 300
+    }
+   },
+   {
+    "id": "RequestParser-A1p",
+    "type": "RequestParser",
+    "variant": "6ca37ef5d52f",
+    "display_name": "1 · Request Parser",
+    "show_node": true,
+    "selected_output": null,
+    "selected": false,
+    "last_updated": null,
+    "params": {},
+    "position": {
+     "x": 420,
+     "y": 80
+    }
+   },
+   {
+    "id": "ProcessExtractor-A1e",
+    "type": "ProcessExtractor",
+    "variant": "de6beed0e35d",
+    "display_name": "2 · Process Extractor (LLM)",
+    "show_node": true,
+    "selected_output": null,
+    "selected": false,
+    "last_updated": null,
+    "params": {
+     "llm_retries": 1
+    },
+    "position": {
+     "x": 860,
+     "y": 40
+    }
+   },
+   {
+    "id": "ProcessValidator-A1v",
+    "type": "ProcessValidator",
+    "variant": "b4ca86d97100",
+    "display_name": "3 · Validate & Repair",
+    "show_node": true,
+    "selected_output": null,
+    "selected": false,
+    "last_updated": null,
+    "params": {
+     "max_repairs": 2
+    },
+    "position": {
+     "x": 1300,
+     "y": 40
+    }
+   },
+   {
+    "id": "BpmnBuilder-A1b",
+    "type": "BpmnBuilder",
+    "variant": "078862ae50f5",
+    "display_name": "4 · BPMN & SVG Builder",
+    "show_node": true,
+    "selected_output": null,
+    "selected": false,
+    "last_updated": null,
+    "params": {},
+    "position": {
+     "x": 1740,
+     "y": 80
+    }
+   },
+   {
+    "id": "ResponseEnvelope-A1r",
+    "type": "ResponseEnvelope",
+    "variant": "26be2978b0b1",
+    "display_name": "5 · Response Envelope",
+    "show_node": true,
+    "selected_output": null,
+    "selected": false,
+    "last_updated": null,
+    "params": {},
+    "position": {
+     "x": 2180,
+     "y": 80
+    }
+   },
+   {
+    "id": "OrchestratorCallback-A1cb",
+    "type": "OrchestratorCallback",
+    "variant": "0bc79783c186",
+    "display_name": "6 · Send to Orchestrator",
+    "show_node": true,
+    "selected_output": null,
+    "selected": false,
+    "last_updated": null,
+    "params": {
+     "timeout_s": 30
+    },
+    "position": {
+     "x": 2620,
+     "y": 80
+    }
+   },
+   {
+    "id": "ChatOutput-A1out",
+    "type": "ChatOutput",
+    "variant": "8c87e536cca4",
+    "display_name": "Chat Output",
+    "show_node": false,
+    "selected_output": null,
+    "selected": false,
+    "last_updated": null,
+    "params": {
+     "clean_data": true,
+     "sender": "Machine",
+     "should_store_message": false
+    },
+    "position": {
+     "x": 3060,
+     "y": 120
+    }
+   },
+   {
+    "id": "LanguageModel-A1llm",
+    "type": "LanguageModelComponent",
+    "variant": "694ffc4b17b8",
+    "display_name": "Language Model (shared)",
+    "show_node": true,
+    "selected_output": "model_output",
+    "selected": false,
+    "last_updated": "2026-10-17T22:14:42.178Z",
+    "params": {
+     "base_url_ibm_watsonx": "https://us-south.ml.cloud.ibm.com",
+     "model_name": "gpt-4o-mini",
+     "provider": "OpenAI",
+     "stream": false,
+     "temperature": 0.1
+    },
+    "position": {
+     "x": 468.98182461148656,
+     "y": 477.7545438471284
+    }
+   }
+  ],
+  "edges": [
+   {
+    "source": "Webhook-A1in",
+    "source_output": "output_data",
+    "target": "RequestParser-A1p",
+    "target_field": "webhook_data",
+    "types": [
+     "Data"
+    ]
+   },
+   {
+    "source": "ChatInput-A1in",
+    "source_output": "message",
+    "target": "RequestParser-A1p",
+    "target_field": "request",
+    "types": [
+     "Message"
+    ]
+   },
+   {
+    "source": "RequestParser-A1p",
+    "source_output": "packet",
+    "target": "ProcessExtractor-A1e",
+    "target_field": "packet",
+    "types": [
+     "Data"
+    ]
+   },
+   {
+    "source": "ProcessExtractor-A1e",
+    "source_output": "packet_out",
+    "target": "ProcessValidator-A1v",
+    "target_field": "packet",
+    "types": [
+     "Data"
+    ]
+   },
+   {
+    "source": "ProcessValidator-A1v",
+    "source_output": "packet_out",
+    "target": "BpmnBuilder-A1b",
+    "target_field": "packet",
+    "types": [
+     "Data"
+    ]
+   },
+   {
+    "source": "BpmnBuilder-A1b",
+    "source_output": "packet_out",
+    "target": "ResponseEnvelope-A1r",
+    "target_field": "packet",
+    "types": [
+     "Data"
+    ]
+   },
+   {
+    "source": "ResponseEnvelope-A1r",
+    "source_output": "response",
+    "target": "OrchestratorCallback-A1cb",
+    "target_field": "response",
+    "types": [
+     "Message"
+    ]
+   },
+   {
+    "source": "OrchestratorCallback-A1cb",
+    "source_output": "response_out",
+    "target": "ChatOutput-A1out",
+    "target_field": "input_value",
+    "types": [
+     "Message"
+    ]
+   },
+   {
+    "source": "LanguageModel-A1llm",
+    "source_output": "model_output",
+    "target": "ProcessExtractor-A1e",
+    "target_field": "llm",
+    "types": [
+     "LanguageModel"
+    ]
+   },
+   {
+    "source": "LanguageModel-A1llm",
+    "source_output": "model_output",
+    "target": "ProcessValidator-A1v",
+    "target_field": "llm",
+    "types": [
+     "LanguageModel"
+    ]
+   }
+  ],
+  "viewport": {
+   "x": 83.9147133524184,
+   "y": 203.19415552605744,
+   "zoom": 0.934797837340119
+  },
+  "flow_id": "316d7668-4bd8-4e3a-b0fa-b209533ec5ac",
+  "last_tested_version": "1.7.0"
+ },
+ "Agent 2 - Analyst": {
+  "name": "Agent 2 - Analyst",
+  "slug": "Agent 2 - Analyst",
+  "description": "Agent 2 - Analyst: process model + client text -> summary, metrics, bottlenecks with evidence, useless steps and exactly 5 recommendations, returned as the standard response envelope.",
+  "endpoint_name": "agent2-analyst",
+  "tags": [
+   "analysis",
+   "analyst",
+   "agent2"
+  ],
+  "nodes": [
+   {
+    "id": "Webhook-A2in",
+    "type": "Webhook",
+    "variant": "eb561ef21f3d",
+    "display_name": "Webhook (orchestrator in)",
+    "show_node": true,
+    "selected_output": null,
+    "selected": false,
+    "last_updated": null,
+    "params": {
+     "curl": "CURL_WEBHOOK",
+     "endpoint": "BACKEND_URL"
+    },
+    "position": {
+     "x": 0,
+     "y": 40
+    }
+   },
+   {
+    "id": "ChatInput-A2in",
+    "type": "ChatInput",
+    "variant": "7a26c54d89ed",
+    "display_name": "Chat Input",
+    "show_node": false,
+    "selected_output": null,
+    "selected": false,
+    "last_updated": null,
+    "params": {
+     "sender": "User",
+     "should_store_message": false
+    },
+    "position": {
+     "x": 0,
+     "y": 300
+    }
+   },
+   {
+    "id": "AnalystRequestParser-A2p",
+    "type": "RequestParser",
+    "variant": "54c4120b7b22",
+    "display_name": "1 · Request Parser",
+    "show_node": true,
+    "selected_output": null,
+    "selected": false,
+    "last_updated": null,
+    "params": {},
+    "position": {
+     "x": 420,
+     "y": 80
+    }
+   },
+   {
+    "id": "ProcessAnalyst-A2a",
+    "type": "ProcessAnalyst",
+    "variant": "e21ff408ab14",
+    "display_name": "2 · Process Analyst (LLM)",
+    "show_node": true,
+    "selected_output": null,
+    "selected": false,
+    "last_updated": null,
+    "params": {
+     "llm_retries": 1
+    },
+    "position": {
+     "x": 860,
+     "y": 40
+    }
+   },
+   {
+    "id": "AnalysisValidator-A2v",
+    "type": "AnalysisValidator",
+    "variant": "06a3dbe0a1cd",
+    "display_name": "3 · Validate & Repair",
+    "show_node": true,
+    "selected_output": null,
+    "selected": false,
+    "last_updated": null,
+    "params": {
+     "max_repairs": 2
+    },
+    "position": {
+     "x": 1300,
+     "y": 40
+    }
+   },
+   {
+    "id": "AnalystResponseEnvelope-A2r",
+    "type": "AnalystResponseEnvelope",
+    "variant": "3ee5420e9c64",
+    "display_name": "4 · Response Envelope",
+    "show_node": true,
+    "selected_output": null,
+    "selected": false,
+    "last_updated": null,
+    "params": {},
+    "position": {
+     "x": 1740,
+     "y": 80
+    }
+   },
+   {
+    "id": "OrchestratorCallback-A2cb",
+    "type": "OrchestratorCallback",
+    "variant": "c4f93501967a",
+    "display_name": "5 · Send to Orchestrator",
+    "show_node": true,
+    "selected_output": null,
+    "selected": false,
+    "last_updated": null,
+    "params": {
+     "timeout_s": 30
+    },
+    "position": {
+     "x": 2180,
+     "y": 80
+    }
+   },
+   {
+    "id": "ChatOutput-A2out",
+    "type": "ChatOutput",
+    "variant": "8c87e536cca4",
+    "display_name": "Chat Output",
+    "show_node": false,
+    "selected_output": null,
+    "selected": false,
+    "last_updated": null,
+    "params": {
+     "clean_data": true,
+     "sender": "Machine",
+     "should_store_message": false
+    },
+    "position": {
+     "x": 2640,
+     "y": 120
+    }
+   },
+   {
+    "id": "LanguageModel-A2llm",
+    "type": "LanguageModelComponent",
+    "variant": "694ffc4b17b8",
+    "display_name": "Language Model (shared)",
+    "show_node": true,
+    "selected_output": "model_output",
+    "selected": false,
+    "last_updated": "2026-10-17T22:13:39.242Z",
+    "params": {
+     "base_url_ibm_watsonx": "https://us-south.ml.cloud.ibm.com",
+     "model_name": "gpt-4o-mini",
+     "provider": "OpenAI",
+     "stream": false,
+     "temperature": 0.2
+    },
+    "position": {
+     "x": 419.40893470790377,
+     "y": 502.17182130584195
+    }
+   }
+  ],
+  "edges": [
+   {
+    "source": "Webhook-A2in",
+    "source_output": "output_data",
+    "target": "AnalystRequestParser-A2p",
+    "target_field": "webhook_data",
+    "types": [
+     "Data"
+    ]
+   },
+   {
+    "source": "ChatInput-A2in",
+    "source_output": "message",
+    "target": "AnalystRequestParser-A2p",
+    "target_field": "request",
+    "types": [
+     "Message"
+    ]
+   },
+   {
+    "source": "AnalystRequestParser-A2p",
+    "source_output": "packet",
+    "target": "ProcessAnalyst-A2a",
+    "target_field": "packet",
+    "types": [
+     "Data"
+    ]
+   },
+   {
+    "source": "ProcessAnalyst-A2a",
+    "source_output": "packet_out",
+    "target": "AnalysisValidator-A2v",
+    "target_field": "packet",
+    "types": [
+     "Data"
+    ]
+   },
+   {
+    "source": "AnalysisValidator-A2v",
+    "source_output": "packet_out",
+    "target": "AnalystResponseEnvelope-A2r",
+    "target_field": "packet",
+    "types": [
+     "Data"
+    ]
+   },
+   {
+    "source": "AnalystResponseEnvelope-A2r",
+    "source_output": "response",
+    "target": "OrchestratorCallback-A2cb",
+    "target_field": "response",
+    "types": [
+     "Message"
+    ]
+   },
+   {
+    "source": "OrchestratorCallback-A2cb",
+    "source_output": "response_out",
+    "target": "ChatOutput-A2out",
+    "target_field": "input_value",
+    "types": [
+     "Message"
+    ]
+   },
+   {
+    "source": "LanguageModel-A2llm",
+    "source_output": "model_output",
+    "target": "ProcessAnalyst-A2a",
+    "target_field": "llm",
+    "types": [
+     "LanguageModel"
+    ]
+   },
+   {
+    "source": "LanguageModel-A2llm",
+    "source_output": "model_output",
+    "target": "AnalysisValidator-A2v",
+    "target_field": "llm",
+    "types": [
+     "LanguageModel"
+    ]
+   }
+  ],
+  "viewport": {
+   "x": -258.63334507499326,
+   "y": 295.80273283033324,
+   "zoom": 0.7082017400511386
+  },
+  "flow_id": "ded83fa1-d67a-46ff-8c78-ea917c13ea4b",
+  "last_tested_version": "1.7.0"
+ },
+ "Agent 3 - Secretary": {
+  "name": "Agent 3 - Secretary",
+  "slug": "Agent 3 - Secretary",
+  "description": "Agent 3 - Secretary: process + diagram + analysis + branding -> PDF report (base64) returned as the standard response envelope. Pure Python, no AI model.",
+  "endpoint_name": "agent3-secretary",
+  "tags": [
+   "report",
+   "pdf",
+   "agent3"
+  ],
+  "nodes": [
+   {
+    "id": "Webhook-A3in",
+    "type": "Webhook",
+    "variant": "eb561ef21f3d",
+    "display_name": "Webhook (orchestrator in)",
+    "show_node": true,
+    "selected_output": null,
+    "selected": false,
+    "last_updated": null,
+    "params": {
+     "curl": "CURL_WEBHOOK",
+     "endpoint": "BACKEND_URL"
+    },
+    "position": {
+     "x": 0,
+     "y": 40
+    }
+   },
+   {
+    "id": "ChatInput-A3in",
+    "type": "ChatInput",
+    "variant": "7a26c54d89ed",
+    "display_name": "Chat Input",
+    "show_node": false,
+    "selected_output": null,
+    "selected": false,
+    "last_updated": null,
+    "params": {
+     "sender": "User",
+     "should_store_message": false
+    },
+    "position": {
+     "x": 0,
+     "y": 300
+    }
+   },
+   {
+    "id": "SecretaryRequestParser-A3p",
+    "type": "RequestParser",
+    "variant": "1df1fc3b9e96",
+    "display_name": "1 · Request Parser",
+    "show_node": true,
+    "selected_output": null,
+    "selected": false,
+    "last_updated": null,
+    "params": {},
+    "position": {
+     "x": 420,
+     "y": 80
+    }
+   },
+   {
+    "id": "SecretaryReportBuilder-A3b",
+    "type": "ImageError",
+    "variant": "883f9c4f1dd0",
+    "display_name": "2 · Report Builder",
+    "show_node": true,
+    "selected_output": null,
+    "selected": false,
+    "last_updated": null,
+    "params": {},
+    "position": {
+     "x": 860,
+     "y": 80
+    }
+   },
+   {
+    "id": "SecretaryResponseEnvelope-A3r",
+    "type": "SecretaryResponseEnvelope",
+    "variant": "cba994c8eece",
+    "display_name": "3 · Response Envelope",
+    "show_node": true,
+    "selected_output": null,
+    "selected": false,
+    "last_updated": null,
+    "params": {},
+    "position": {
+     "x": 1300,
+     "y": 80
+    }
+   },
+   {
+    "id": "OrchestratorCallback-A3cb",
+    "type": "OrchestratorCallback",
+    "variant": "9fa5a8eb1181",
+    "display_name": "4 · Send to Orchestrator",
+    "show_node": true,
+    "selected_output": null,
+    "selected": true,
+    "last_updated": null,
+    "params": {
+     "timeout_s": 30
+    },
+    "position": {
+     "x": 1740,
+     "y": 80
+    }
+   },
+   {
+    "id": "ChatOutput-A3out",
+    "type": "ChatOutput",
+    "variant": "8c87e536cca4",
+    "display_name": "Chat Output",
+    "show_node": false,
+    "selected_output": null,
+    "selected": false,
+    "last_updated": null,
+    "params": {
+     "clean_data": true,
+     "sender": "Machine",
+     "should_store_message": false
+    },
+    "position": {
+     "x": 2180,
+     "y": 120
+    }
+   }
+  ],
+  "edges": [
+   {
+    "source": "Webhook-A3in",
+    "source_output": "output_data",
+    "target": "SecretaryRequestParser-A3p",
+    "target_field": "webhook_data",
+    "types": [
+     "Data"
+    ]
+   },
+   {
+    "source": "ChatInput-A3in",
+    "source_output": "message",
+    "target": "SecretaryRequestParser-A3p",
+    "target_field": "request",
+    "types": [
+     "Message"
+    ]
+   },
+   {
+    "source": "SecretaryRequestParser-A3p",
+    "source_output": "packet",
+    "target": "SecretaryReportBuilder-A3b",
+    "target_field": "packet",
+    "types": [
+     "Data"
+    ]
+   },
+   {
+    "source": "SecretaryReportBuilder-A3b",
+    "source_output": "packet_out",
+    "target": "SecretaryResponseEnvelope-A3r",
+    "target_field": "packet",
+    "types": [
+     "Data"
+    ]
+   },
+   {
+    "source": "SecretaryResponseEnvelope-A3r",
+    "source_output": "response",
+    "target": "OrchestratorCallback-A3cb",
+    "target_field": "response",
+    "types": [
+     "Message"
+    ]
+   },
+   {
+    "source": "OrchestratorCallback-A3cb",
+    "source_output": "response_out",
+    "target": "ChatOutput-A3out",
+    "target_field": "input_value",
+    "types": [
+     "Message"
+    ]
+   }
+  ],
+  "viewport": {
+   "x": -814.9318201468977,
+   "y": 179.5584608693074,
+   "zoom": 1.115700305702849
+  },
+  "flow_id": "1f5d5800-0a5c-4c0a-a20c-cf5ab421d54d",
+  "last_tested_version": "1.7.0"
+ }
+}

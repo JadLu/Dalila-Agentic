@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Dalida AI — Settings</title>
+<style>
+  body {
+    margin: 0; padding: 28px; background: #0f1117; color: #e6e8ee; max-width: 560px;
+    font: 14px/1.6 ui-sans-serif, system-ui, -apple-system, sans-serif;
+  }
+  h1 { font-size: 16px; margin: 0 0 20px; }
+  label { display: block; margin: 16px 0 6px; font-weight: 600; }
+  small { color: #8b93a7; font-weight: 400; display: block; margin-top: 2px; }
+  input {
+    width: 100%; padding: 9px 11px; border-radius: 8px; font: inherit;
+    background: #171a23; color: #e6e8ee; border: 1px solid #262b36;
+  }
+  input:focus { outline: none; border-color: #7c3aed; }
+  button {
+    margin-top: 22px; padding: 9px 18px; border-radius: 8px; font: inherit; font-weight: 600;
+    cursor: pointer; background: #7c3aed; border: 1px solid #7c3aed; color: #ffffff;
+  }
+  #saved { margin-left: 12px; color: #5fd38d; font-size: 13px; }
+</style>
+</head>
+<body>
+  <h1>Dalida AI</h1>
+
+  <label for="serverUrl">Assistant server URL
+    <small>Where the LangGraph FastAPI server is running.</small>
+  </label>
+  <input id="serverUrl" placeholder="http://127.0.0.1:8000">
+
+  <label for="platformApiBase">Platform API base <em>(optional)</em>
+    <small>Leave empty to use the page you are on. Set it only if the API lives on another host.</small>
+  </label>
+  <input id="platformApiBase" placeholder="https://stg-agentic.abafusion.ai">
+
+  <label for="apiKey">Platform API key <em>(optional)</em>
+    <small>Only needed if inserting a flow fails with 401/403 — your logged-in session is used otherwise.</small>
+  </label>
+  <input id="apiKey" type="password" placeholder="sk-…">
+
+  <button id="save">Save</button><span id="saved"></span>
+
+  <script src="options.js"></script>
+</body>
+</html>

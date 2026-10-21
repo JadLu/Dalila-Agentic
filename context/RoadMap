@@ -1,0 +1,31 @@
++---------------------------------------------------------------------------------------------------+
+| PHASE 1: Base Conversational Bot (VS Code)                                                        |
+| • Single-node LangGraph conversational loop with memory (MemorySaver)                            |
+| • Verifies Linux Mint interpreter, terminal I/O, and streaming in VS Code                        |
++---------------------------------------------------------------------------------------------------+
+                                                  │
+                                                  ▼
++---------------------------------------------------------------------------------------------------+
+| PHASE 2: Knowledge Base & Tool Layer (Self-Contained Modules)                                     |
+| • Module A: Component Registry (`components.py`) - Dict of 8 families & ports[cite: 5, 7]        |
+| • Module B: Flow Archetypes (`archetypes.py`) - Canonical templates from sample agents|
+| • Module C: Vector Doc RAG (`doc_search.py`) - Semantic search for the platform guide   |
+| • Module D: Python tools exposing registry lookups to LangChain/LangGraph                         |
++---------------------------------------------------------------------------------------------------+
+                                                  │
+                                                  ▼
++---------------------------------------------------------------------------------------------------+
+| PHASE 3: Hierarchical Multi-Agent Graph (LangGraph)                                              |
+| • Replace single node with Supervisor + Worker Sub-Agents (Planner, Matcher, Assembler)           |
+| • Bind Phase 2 tools to the specialized agents                                                    |
+| • Add Python linter node to validate handles & node coordinates before outputting JSON  |
++---------------------------------------------------------------------------------------------------+
+                                                  │
+                                                  ▼
++---------------------------------------------------------------------------------------------------+
+| PHASE 4: Bridge to Browser Extension                                                              |
+| • Wrap the LangGraph agent in a lightweight FastAPI / WebSocket endpoint                         |
+| • Browser Extension (running on `https://stg-agentic.abafusion.ai/flow`) sends user requests      |
+| • Extension receives validated JSON and injects nodes/edges directly into the ReactFlow canvas    |
++---------------------------------------------------------------------------------------------------+
+Detailed Breakdown of Each StepStep 1: The Base Conversational Shell (What We Test First)Before writing any complex flow-building logic, we write a minimal, clean chatbot script in VS Code.Why start here: It ensures that your Linux environment, .env OpenAI credentials, terminal streaming, and LangGraph's conversational memory (MemorySaver checkpointer) work reliably without multi-agent complexity.How it works: It uses a simple two-node or single-node LangGraph workflow that retains conversation history across messages using a thread ID.Step 2: Building the Knowledge Base & Tools IndependentlyInstead of putting raw documentation and massive JSON flows into the LLM context, we package them into isolated Python modules:Component Registry (components.py): A clean dictionary storing the schemas of the 8 native families (Input & Output, Data Sources, Models & Agents, LLM Operations, Files, Processing, Flow Control, Utilities), including input/output handle data types (Message, Data, LanguageModel).   Archetype Library (archetypes.py): Reference flow templates derived from your agents (Agent 1 - Translator, Agent 2 - Analyst[cite: 6], Agent 3 - Secretary) so the agent can reuse pre-tested subgraphs (e.g., Webhook $\rightarrow$ RequestParser $\rightarrow$ LLM $\rightarrow$ Validator $\rightarrow$ Callback).   Documentation Search (doc_search.py): A lightweight vector store containing guide_plateforme_agentic_ai.md[cite: 5] to answer high-level questions about platform bundles and usage.Tool Definitions: We wrap these three lookups as standard LangChain tools (e.g., lookup_component(name), get_flow_template(category), search_docs(query)).Step 3: Upgrading the Chatbot to the Hierarchical GraphOnce the tools in Step 2 are working, we upgrade the LangGraph state machine from Step 1:The Supervisor Node receives the user's message and decides whether to converse, explain a concept, or design a flow.If designing a flow, it hands off tasks to the Planner, which calls the Component Specialist (using the Registry tool) and the Graph Assembler.A Linter Node runs deterministic DFS and port checks on the generated JSON to verify no disconnected handles exist before displaying the result[cite: 6, 7].Step 4: Connecting the Browser ExtensionWe expose the compiled LangGraph graph through a FastAPI server (POST /api/chat or a WebSocket for streaming).A Chrome/Firefox extension running inside the ABA Fusion platform page ([https://stg-agentic.abafusion.ai/flow](https://stg-agentic.abafusion.ai/flow)) embeds an interactive sidebar chat widget.When the user approves a generated flow, the extension either automatically injects the JSON into the canvas's local storage/state or downloads the .json file ready for 1-click import.
