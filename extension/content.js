@@ -18,6 +18,8 @@
   const MAX_FILE_BYTES = 5 * 1024 * 1024;
   const ACCEPT = ".txt,.md,.markdown,.json,.yaml,.yml,.csv,.log,.pdf,.docx";
 
+  // Replaced by the saved id once storage answers (see restoreThread), so the
+  // same conversation continues after a page reload.
   let threadId = crypto.randomUUID();
   let mode = "auto";
   let pendingFiles = [];
@@ -84,6 +86,20 @@
   const statusEl = $("status");
   const dot = $("dot");
 
+  // Reloading or updating the extension orphans this script: every chrome.*
+  // call then throws "Extension context invalidated". Detect it up front and
+  // ask for a page refresh instead of failing with an uncaught error.
+  const alive = () => Boolean(chrome.runtime?.id);
+  let staleShown = false;
+  function stale() {
+    if (alive()) return false;
+    if (!staleShown) {
+      staleShown = true;
+      addBubble("bot error", "Dalida AI was reloaded or updated. Refresh this page to reconnect.");
+    }
+    return true;
+  }
+
   // ----------------------------------------------------------- mode pills ---
   for (const option of MODES) {
     const item = document.createElement("button");
@@ -93,7 +109,7 @@
     item.onclick = () => {
       mode = option.value;
       modeLabel.textContent = option.label;
-      chrome.storage.sync.set({ mode });
+      if (alive()) chrome.storage.sync.set({ mode });
       renderMenu();
       modeMenu.hidden = true;
     };
@@ -157,7 +173,9 @@
   $("launcher").onclick = () => setOpen(!root.classList.contains("open"));
   $("hide").onclick = () => setOpen(false);
   $("newThread").onclick = () => {
+    if (busy || stale()) return;
     threadId = crypto.randomUUID();
+    chrome.storage.local.set({ threadId });
     log.innerHTML = "";
     addNote(`New conversation (${threadId.slice(0, 8)}).`);
   };
@@ -167,6 +185,7 @@
   });
 
   function refreshHealth() {
+    if (!alive()) return;
     chrome.runtime.sendMessage({ type: "health" }, (res) => {
       const ok = res && res.ok;
       dot.className = `dot ${ok ? "up" : "down"}`;
@@ -189,15 +208,20 @@
   });
   $("send").onclick = send;
   $("attach").onclick = () => $("file").click();
-  $("file").onchange = async (e) => {
-    for (const file of e.target.files) {
+  $("file").onchange = async () => {
+    // Not e.target: once this handler awaits, the event has finished dispatching
+    // and the browser has reset its target to null (it sat in a shadow root).
+    // Copy the list first too, since clearing the input empties the live one.
+    const picker = $("file");
+    const picked = Array.from(picker.files);
+    picker.value = "";
+    for (const file of picked) {
       if (file.size > MAX_FILE_BYTES) {
         addNote(`${file.name} is larger than 5 MB and was skipped.`);
         continue;
       }
       pendingFiles.push(await readFile(file));
     }
-    e.target.value = "";
     renderChips();
   };
 
@@ -234,7 +258,7 @@
 
   // --------------------------------------------------------------- stream ---
   function send() {
-    if (busy) return;
+    if (busy || stale()) return;
     const text = input.value.trim();
     if (!text && !pendingFiles.length) return;
 
@@ -251,11 +275,26 @@
 
     const trace = document.createElement("div");
     trace.className = "trace";
+    // The first node event only arrives once the supervisor has finished, so
+    // show something immediately rather than a silent gap.
+    trace.textContent = "thinking…";
     log.appendChild(trace);
     const nodes = [];
     let bubble = null;
+    let finished = false;
 
-    const port = chrome.runtime.connect({ name: "aba-chat" });
+    // Reloading the extension orphans this content script: connect() then
+    // throws "Extension context invalidated", and without this guard the
+    // widget would sit busy forever with no reply and no error.
+    let port;
+    try {
+      port = chrome.runtime.connect({ name: "aba-chat" });
+    } catch {
+      trace.remove();
+      addBubble("bot error", "Dalida AI was reloaded or updated. Refresh this page to reconnect.");
+      setBusy(false);
+      return;
+    }
     const keepalive = setInterval(() => {
       try {
         port.postMessage({ type: "ping" });
@@ -279,6 +318,7 @@
       } else if (ev.type === "error") {
         addBubble("bot error", ev.message);
       } else if (ev.type === "done") {
+        finished = true;
         if (!nodes.length) trace.remove();
         clearInterval(keepalive);
         port.disconnect();
@@ -288,6 +328,10 @@
 
     port.onDisconnect.addListener(() => {
       clearInterval(keepalive);
+      if (!finished) {
+        if (!nodes.length) trace.remove();
+        addBubble("bot error", "Lost the connection to the assistant before it finished. Try again, or refresh this page.");
+      }
       setBusy(false);
     });
 
@@ -380,18 +424,24 @@
       result.textContent = "Creating the flow on the platform…";
       try {
         const created = await createFlow(flow);
-        result.className = "result ok";
-        result.textContent = "";
-        result.append(`Created "${created.name || flow.name}". `);
-        if (created.id) {
-          const open = document.createElement("a");
-          open.href = `/flow/${created.id}`;
-          open.textContent = "Open it";
-          result.appendChild(open);
-          result.append(" — or refresh the canvas to see it in the list.");
-        } else {
-          result.append("Refresh the canvas to see it.");
+        const sent = nodes;
+        const saved = created?.data?.nodes?.length;
+        if (created?.data && saved !== sent) {
+          // Created, but the platform kept fewer nodes than we sent. Do not
+          // navigate to what would look like a blank canvas.
+          result.className = "result bad";
+          result.textContent = `The platform created "${created.name || flow.name}" but kept ${saved ?? 0} of ${sent} nodes. Use Copy JSON and import it from the platform instead.`;
+          return;
         }
+        result.className = "result ok";
+        result.textContent = `Created "${created.name || flow.name}". Opening it…`;
+        // Open the new flow itself: reloading the current page would just show
+        // whichever flow is already on screen. The conversation is saved on the
+        // server, so restoreThread() brings the chat back on the new page.
+        setTimeout(() => {
+          if (created.id) location.assign(`/flow/${created.id}`);
+          else location.reload();
+        }, 1000);
       } catch (err) {
         result.className = "result bad";
         result.textContent = `Could not insert: ${err.message} — use Copy JSON and import it from the platform instead.`;
@@ -406,6 +456,7 @@
 
   // -------------------------------------------------------------- platform ---
   async function createFlow(flow) {
+    if (!alive()) throw new Error("the extension was reloaded — refresh this page first");
     const settings = await chrome.storage.sync.get({ platformApiBase: "", apiKey: "" });
     const base = (settings.platformApiBase || location.origin).replace(/\/$/, "");
     const headers = { "Content-Type": "application/json" };
@@ -448,5 +499,38 @@
     return match ? match[1] : null;
   }
 
+  // ---------------------------------------------------------- persistence ---
+  // The thread id lives in extension storage and the conversation itself on the
+  // server, so a reload (the canvas refreshes after "Insert into canvas") picks
+  // up where the user left off. Flow cards are not replayed: the reply text is.
+  async function restoreThread() {
+    setBusy(true);
+    try {
+      const saved = await chrome.storage.local.get({ threadId: null });
+      if (!saved.threadId) {
+        chrome.storage.local.set({ threadId });
+        return;
+      }
+      threadId = saved.threadId;
+      const res = await new Promise((resolve) =>
+        chrome.runtime.sendMessage({ type: "history", threadId }, resolve)
+      );
+      if (res && res.ok && res.messages.length) {
+        log.innerHTML = "";
+        for (const m of res.messages) {
+          addBubble(m.role === "user" ? "user" : "bot", m.content);
+        }
+        addNote("Conversation restored.");
+      } else if (res && !res.ok) {
+        addNote(`Could not restore the previous conversation: ${res.error}`);
+      }
+    } catch {
+      // Extension reloaded under us; the next send reports it.
+    } finally {
+      setBusy(false);
+    }
+  }
+
   addNote("Ready. Ask a question, attach a spec, or describe a flow to build.");
+  restoreThread();
 })();

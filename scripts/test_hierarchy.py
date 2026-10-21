@@ -86,7 +86,7 @@ def main() -> int:
         if flow:
             out = Path("/tmp/claude-1000") / "generated_flow.json"
             out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_text(json.dumps(flow, indent=1, ensure_ascii=False))
+            out.write_text(json.dumps(flow, indent=1, ensure_ascii=False), encoding="utf-8")
             print(f"written: {out}")
 
         ok = bool(flow) and recheck["ok"] and edges_ok and handles_ok

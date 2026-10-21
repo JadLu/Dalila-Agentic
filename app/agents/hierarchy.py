@@ -43,6 +43,7 @@ class FlowState(TypedDict, total=False):
     forced_route: str | None
     plan: dict | None
     ir: dict | None
+    base_ir: dict | None  # the flow being edited this turn (None for a fresh build)
     flow_json: dict | None
     lint: dict | None
     repairs: int
@@ -88,6 +89,14 @@ class FlowPlan(BaseModel):
     base_archetype: str | None = Field(
         default=None,
         description="Slug of the archetype to adapt, or null to design from scratch.",
+    )
+    edits_existing: bool = Field(
+        default=False,
+        description=(
+            "True when the request modifies the 'Current flow' you were given "
+            "(add, remove, replace, rename or re-rule a step). False for a new, "
+            "unrelated flow or when there is no current flow."
+        ),
     )
     stages: list[Stage]
 
@@ -161,6 +170,25 @@ def _ir_to_dict(ir: FlowIR) -> dict:
     }
 
 
+def _ir_as_schema(ir: dict) -> dict:
+    """Render a stored IR in the shape FlowIR asks the model to emit (params as
+    a list of name/value pairs). Showing it any other shape invites a copy that
+    does not parse back, and the edit comes out truncated."""
+    return {
+        **ir,
+        "nodes": [
+            {
+                **n,
+                "params": [
+                    {"name": k, "value": v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)}
+                    for k, v in (n.get("params") or {}).items()
+                ],
+            }
+            for n in ir.get("nodes", [])
+        ],
+    }
+
+
 def _last_user_text(state: FlowState) -> str:
     for message in reversed(state.get("messages", [])):
         if isinstance(message, HumanMessage):
@@ -178,15 +206,66 @@ def _transcript(state: FlowState, limit: int = 6) -> str:
     return "\n".join(out)
 
 
+def _flow_digest(ir: dict | None) -> str:
+    """One-line description of the flow built earlier in this thread."""
+    if not ir or not ir.get("nodes"):
+        return ""
+    nodes = ", ".join(
+        f"{n.get('display_name') or n['id']} ({n['type']})" for n in ir["nodes"]
+    )
+    return f"'{ir.get('name')}': {nodes}"
+
+
+def _edge_key(e: dict) -> str:
+    return f"{e['source']}.{e['source_output']} -> {e['target']}.{e['target_field']}"
+
+
+def _diff_ir(base: dict | None, new: dict) -> list[str]:
+    """What an edit actually changed, computed rather than left to the model."""
+    if not base:
+        return []
+    old_nodes = {n["id"]: n for n in base.get("nodes", [])}
+    new_nodes = {n["id"]: n for n in new.get("nodes", [])}
+    out = []
+    if base.get("name") != new.get("name"):
+        out.append(f"renamed flow: '{base.get('name')}' -> '{new.get('name')}'")
+    for nid in sorted(new_nodes.keys() - old_nodes.keys()):
+        out.append(f"added node {nid} ({new_nodes[nid]['type']})")
+    for nid in sorted(old_nodes.keys() - new_nodes.keys()):
+        out.append(f"removed node {nid} ({old_nodes[nid]['type']})")
+    for nid in sorted(new_nodes.keys() & old_nodes.keys()):
+        a, b = old_nodes[nid].get("params") or {}, new_nodes[nid].get("params") or {}
+        changed = sorted(k for k in a.keys() | b.keys() if a.get(k) != b.get(k))
+        if changed:
+            out.append(f"changed {nid}: {', '.join(changed)}")
+    old_edges = {_edge_key(e) for e in base.get("edges", [])}
+    new_edges = {_edge_key(e) for e in new.get("edges", [])}
+    out += [f"added edge {e}" for e in sorted(new_edges - old_edges)]
+    out += [f"removed edge {e}" for e in sorted(old_edges - new_edges)]
+    return out
+
+
 # --------------------------------------------------------------------------- #
 # Nodes
 # --------------------------------------------------------------------------- #
 SUPERVISOR_PROMPT = """You are the supervisor of the ABA Fusion Flow Assistant.
 Classify the user's latest turn so it can be routed.
 
-Route to 'design' only when the user wants a flow created or changed.
-Route to 'converse' for questions about the platform, how a component or
-reference agent works, or ordinary conversation."""
+Route to 'design' whenever the user wants a flow created, generated, built,
+rebuilt or CHANGED. Treat "flow", "agent", "workflow", "pipeline", "code" and
+"JSON" as the same thing here: a request to write, generate, produce or output
+one is a build.
+
+When a 'Current flow' is listed, the user may be editing it. Route to 'design'
+for ANY request to change, extend, fix, adjust, rename, remove, add, replace,
+reorder, retarget, regenerate, or redo it — including short or vague ones such
+as "also send it by email", "make it stricter", "use Spanish instead", "remove
+the validator" or "do it again but ...".
+
+Route to 'converse' only for pure questions or conversation: how the platform
+or a component or a reference agent works, or an explanation of the current flow
+that asks for no change. If the user both asks something and requests a change,
+choose 'design'."""
 
 
 def supervisor(state: FlowState) -> dict:
@@ -196,10 +275,16 @@ def supervisor(state: FlowState) -> dict:
         return {"route": forced}
 
     router = get_llm(temperature=0).with_structured_output(Route)
+    digest = _flow_digest(state.get("ir"))
     decision = router.invoke(
         [
             SystemMessage(content=SUPERVISOR_PROMPT),
-            HumanMessage(content=f"Conversation so far:\n{_transcript(state)}"),
+            HumanMessage(
+                content=(
+                    f"Current flow: {digest or 'none built yet'}\n\n"
+                    f"Conversation so far:\n{_transcript(state)}"
+                )
+            ),
         ]
     )
     return {"route": decision.destination}
@@ -229,7 +314,15 @@ can build it and ask for the detail you still need."""
 def converse(state: FlowState) -> dict:
     llm = get_llm(temperature=0.2).bind_tools(KB_TOOLS)
     by_name = {t.name: t for t in KB_TOOLS}
-    history: list[AnyMessage] = [SystemMessage(content=CONVERSE_PROMPT)] + list(state["messages"])
+    system = CONVERSE_PROMPT
+    digest = _flow_digest(state.get("ir"))
+    if digest:
+        system += (
+            f"\n\nA flow was built earlier in this conversation: {digest}. Use it when "
+            "the user asks about it. If they now want it changed, tell them to ask for "
+            "the change directly (or switch to Build Flow mode) and it will be rebuilt."
+        )
+    history: list[AnyMessage] = [SystemMessage(content=system)] + list(state["messages"])
 
     produced: list[AnyMessage] = []
     for _ in range(MAX_TOOL_HOPS):
@@ -282,17 +375,34 @@ request.
 
 If an existing archetype already matches the request, set base_archetype to its
 slug so it can be adapted instead of rebuilt. Keep stage names coarse: one
-stage per component."""
+stage per component.
+
+EDITING. When a 'Current flow' is given and the request changes it (add, remove,
+replace, reorder or rename a step, change a rule, category, language, output or
+destination), set edits_existing to true and plan the COMPLETE updated flow, not
+just the change: keep every existing stage and carry each existing stage
+instruction over verbatim unless the request alters it, then apply only what was
+asked. Keep the flow_name unless the user asks to rename it, and set
+base_archetype to null. Plan a new flow (edits_existing false) only when the
+request is clearly a different, unrelated flow."""
 
 
 def planner(state: FlowState) -> dict:
     catalog = list_archetypes()
     llm = get_llm(temperature=0.1).with_structured_output(FlowPlan)
+    previous = state.get("ir")
+    current = ""
+    if previous and previous.get("nodes"):
+        current = (
+            "Current flow (built earlier in this conversation; the request may be "
+            f"editing it):\n{json.dumps(previous, indent=1, ensure_ascii=False)}\n\n"
+        )
     plan = llm.invoke(
         [
             SystemMessage(content=PLANNER_PROMPT),
             HumanMessage(
                 content=(
+                    f"{current}"
                     f"Available archetypes:\n{json.dumps(catalog, indent=1, ensure_ascii=False)}\n\n"
                     f"Buildable component types: {', '.join(components.known_types())}\n\n"
                     f"Conversation:\n{_transcript(state)}\n\n"
@@ -301,7 +411,16 @@ def planner(state: FlowState) -> dict:
             ),
         ]
     )
-    return {"plan": plan.model_dump()}
+    editing = bool(plan.edits_existing and previous and previous.get("nodes"))
+    # A new turn starts clean: stale lint results and the previous turn's repair
+    # count must not leak into this build. base_ir pins the flow being edited so
+    # the matcher can still see it on repair passes, after state["ir"] is replaced.
+    return {
+        "plan": plan.model_dump(),
+        "base_ir": previous if editing else None,
+        "lint": None,
+        "repairs": 0,
+    }
 
 
 MATCHER_PROMPT = """You are the Component Specialist for the ABA Fusion platform.
@@ -366,7 +485,14 @@ Convert the plan into concrete component instances and wiring. Rules:
    second model, or a second path for the other case.
 11. Give each node a display_name drawn from the request's own vocabulary, so
    the canvas reads like the use case rather than like the archetype it came
-   from."""
+   from.
+12. EDITING. When a 'Flow being edited' is given, output the COMPLETE updated
+   flow, starting from that IR: keep every node id, type, variant, display_name,
+   param and edge that the request does not touch, exactly as they are, and
+   change only what was asked. Do not rebuild from an archetype, do not rename
+   or re-id untouched nodes, and keep the flow name unless asked to rename it.
+   When you add a node, wire it into the chain so the flow stays one linear
+   path; when you remove one, reconnect its neighbours."""
 
 
 def matcher(state: FlowState) -> dict:
@@ -378,6 +504,13 @@ def matcher(state: FlowState) -> dict:
         f"Plan:\n{json.dumps(plan, indent=1, ensure_ascii=False)}",
         f"Component port table (in: field:types, * = required / out: port:types):\n{components.port_table()}",
     ]
+    base_ir = state.get("base_ir")
+    if base_ir:
+        context.append(
+            "Flow being edited (start from this; change only what the request asks):\n"
+            f"{json.dumps(_ir_as_schema(base_ir), indent=1, ensure_ascii=False)}"
+        )
+        archetype = None  # the existing flow is the base, not a template
     if archetype:
         context.append(
             "Archetype to adapt (proven wiring — reuse it):\n"
@@ -439,7 +572,9 @@ def assembler(state: FlowState) -> dict:
     """Deterministic: IR -> platform JSON. Failures become lint errors."""
     ir = state.get("ir") or {}
     try:
-        return {"flow_json": assemble_flow(ir)}
+        # Clear the lint left by a failed assembly on an earlier pass, or the
+        # linter would skip this fresh build and send it round the repair loop.
+        return {"flow_json": assemble_flow(ir), "lint": None}
     except Exception as exc:
         return {
             "flow_json": None,
@@ -548,6 +683,10 @@ present. If validation still fails, say plainly what is wrong and what you need
 from the user. Never print the JSON or any code — the flow is attached
 separately.
 
+If a "Changes vs previous version" list is given, this was an edit of an
+existing flow: open by saying what changed, in plain words, and say the rest of
+the flow was kept as it was.
+
 Then, if the "Still to configure" list is not empty, close with those items in
 one short line each. They are inherited from the reference flows and are wrong
 for this flow, so never say the flow needs no configuration while that list has
@@ -567,6 +706,7 @@ def reply(state: FlowState) -> dict:
         if f in PROMPT_FIELDS and str(v or "").strip()
     ]
     todos = _setup_todos(ir)
+    changes = _diff_ir(state.get("base_ir"), ir)
     status = (
         "validated cleanly"
         if lint.get("ok")
@@ -582,7 +722,14 @@ def reply(state: FlowState) -> dict:
                     # attached text's language would otherwise win over the user's.
                     f"User's own words: {_last_user_text(state).strip()[:400]}\n"
                     f"Flow name: {ir.get('name')}\n"
-                    f"Pipeline: {pipeline}\n"
+                    + (
+                        "Changes vs previous version:\n"
+                        + "\n".join(f"- {c}" for c in changes)
+                        + "\n"
+                        if changes
+                        else ""
+                    )
+                    + f"Pipeline: {pipeline}\n"
                     f"Nodes: {len(ir.get('nodes', []))}, edges: {len(ir.get('edges', []))}\n"
                     f"Logic placed in nodes:\n"
                     + ("\n".join(f"- {line}" for line in logic) or "- none")

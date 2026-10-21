@@ -70,6 +70,10 @@ OPENAI_MODEL=gpt-4o  # Default; override here
   - `/api/chat` — plain text + mode (auto/simple/full)
   - `/api/upload` — multipart form with files + mode
 - SSE streaming: `supervisor → converse/planner → assembler → linter → reply`
+- `GET /api/history?thread_id=...` — replays a thread's chat text so the widget can restore it after a reload
+- **Auth**: `ACCESS_TOKENS` (comma-separated) enables `Authorization: Bearer <token>` on chat/upload/history. Empty = open, for local dev. `/api/health` stays open.
+- **Sessions**: threads persist in SQLite (`CHECKPOINT_DB`, default `data/checkpoints.db`; a mounted volume in production). Each thread id is namespaced by a hash of the caller's token, so users can't read each other's threads. The extension keeps its thread id in `chrome.storage.local`, so a refresh (including the one after "Insert into canvas") resumes the same conversation. Flow cards are not replayed, only the chat text.
+- **Deploy**: single instance (SQLite volume); `railway.json` holds the start command and health check.
 
 ### LangGraph Hierarchy (`app/agents/hierarchy.py`)
 Eight nodes orchestrate the design pipeline:
@@ -133,6 +137,16 @@ The fix spans all three agents:
 - **planner** — each `Stage` carries an `instruction`: the real business rules from the request (category names, per-case behaviour, output shape, destination systems), written in the user's language.
 - **matcher** — rule 9 requires copying each stage instruction into that node's prompt param: `system_prompt` on `ProcessExtractor` / `ProcessAnalyst`, `repair_prompt` on `ProcessValidator` / `AnalysisValidator`. Renaming a node does nothing; the behaviour lives entirely in that param.
 - **linter node** (`_missing_business_logic` in `hierarchy.py`, not `lint_ir`) — if the plan extracted instructions but no node carries one, raises `missing_business_logic` and sends it back through the repair loop. It stays silent for straight archetype rebuilds, whose logic lives in component code and which therefore produce no stage instructions.
+
+### Editing an Existing Flow
+The last built IR stays in thread state, so a follow-up can change it instead of starting over.
+- **supervisor** — is told the current flow (`_flow_digest`) and routes *any* change request, however short ("make it stricter"), to design. Only pure questions go to converse.
+- **planner** — sees the current IR and sets `edits_existing`; it plans the complete updated flow, carrying existing stage instructions over verbatim. It also resets `lint` and `repairs` so a new turn never inherits the last one's failures, and pins the flow being edited as `base_ir`.
+- **matcher** — rule 12: start from `base_ir` (shown in `FlowIR`'s own shape, `_ir_as_schema`) and change only what was asked. Showing params as a dict made the model return a truncated IR.
+- **reply** — gets a computed diff (`_diff_ir`) and opens with what changed.
+- **card** — the assembler runs on every edit, so the "Insert into canvas" card appears. An edit is inserted as a *new* flow (the platform call is a create); it is not an in-place update.
+
+`scripts/test_edit.py` checks this against the live model: build, edit in auto mode, then a plain question.
 
 ### Inherited Placeholders Are Reported, Not Hidden
 Every generated flow inherits some fields verbatim from the reference exports: `Webhook.endpoint` (`BACKEND_URL`), `LanguageModelComponent.api_key` (empty), and `OrchestratorCallback.callback_url` — which still points at the original author's now-dead Cloudflare tunnel. `_setup_todos()` collects these and the reply must list them, so the assistant can never claim a flow needs no configuration while the response has nowhere real to go.

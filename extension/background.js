@@ -6,7 +6,9 @@
  * rather than in the content script, where the browser would block it.
  */
 
-const DEFAULTS = { serverUrl: "http://127.0.0.1:8000" };
+// Keep serverUrl in step with FIELDS in options.js: set both to the deployed
+// server's HTTPS URL before packaging the extension for users.
+const DEFAULTS = { serverUrl: "http://127.0.0.1:8000", accessToken: "" };
 
 async function getSettings() {
   return { ...DEFAULTS, ...(await chrome.storage.sync.get(DEFAULTS)) };
@@ -35,9 +37,9 @@ chrome.runtime.onConnect.addListener((port) => {
 
     controller = new AbortController();
     try {
-      const { serverUrl } = await getSettings();
-      const res = await startRequest(serverUrl.replace(/\/$/, ""), msg, controller.signal);
-      if (!res.ok) throw new Error(`server returned ${res.status} ${res.statusText}`);
+      const settings = await getSettings();
+      const res = await startRequest(settings, msg, controller.signal);
+      if (!res.ok) throw new Error(httpError(res));
       await pump(res, (event) => port.postMessage(event));
     } catch (err) {
       if (err.name !== "AbortError") {
@@ -54,7 +56,19 @@ chrome.runtime.onConnect.addListener((port) => {
   port.onDisconnect.addListener(() => controller?.abort());
 });
 
-function startRequest(serverUrl, msg, signal) {
+function authHeaders({ accessToken }) {
+  return accessToken ? { Authorization: `Bearer ${accessToken}` } : {};
+}
+
+function httpError(res) {
+  if (res.status === 401) {
+    return "Access token missing or invalid. Paste the token you were given into the extension options.";
+  }
+  return `server returned ${res.status} ${res.statusText}`;
+}
+
+function startRequest(settings, msg, signal) {
+  const serverUrl = settings.serverUrl.replace(/\/$/, "");
   const { message, threadId, mode, files } = msg;
 
   if (files && files.length) {
@@ -65,12 +79,17 @@ function startRequest(serverUrl, msg, signal) {
     for (const file of files) {
       form.append("files", base64ToBlob(file.b64, file.type), file.name);
     }
-    return fetch(`${serverUrl}/api/upload`, { method: "POST", body: form, signal });
+    return fetch(`${serverUrl}/api/upload`, {
+      method: "POST",
+      headers: authHeaders(settings),
+      body: form,
+      signal,
+    });
   }
 
   return fetch(`${serverUrl}/api/chat`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...authHeaders(settings) },
     body: JSON.stringify({ message, thread_id: threadId, mode }),
     signal,
   });
@@ -113,6 +132,20 @@ function describe(err) {
 }
 
 chrome.runtime.onMessage.addListener((msg, _sender, respond) => {
+  if (msg.type === "history") {
+    // Replays the saved thread so the panel can restore the chat after a page
+    // reload (e.g. the refresh that follows "Insert into canvas").
+    getSettings()
+      .then(async (settings) => {
+        const url = `${settings.serverUrl.replace(/\/$/, "")}/api/history?thread_id=${encodeURIComponent(msg.threadId)}`;
+        const res = await fetch(url, { headers: authHeaders(settings) });
+        if (!res.ok) throw new Error(httpError(res));
+        return res.json();
+      })
+      .then((data) => respond({ ok: true, messages: data.messages }))
+      .catch((err) => respond({ ok: false, error: describe(err) }));
+    return true;
+  }
   if (msg.type !== "health") return;
   getSettings()
     .then(({ serverUrl }) => fetch(`${serverUrl.replace(/\/$/, "")}/api/health`))
