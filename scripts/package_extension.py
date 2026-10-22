@@ -2,7 +2,7 @@
 
     python scripts/package_extension.py https://your-app.up.railway.app
 
-Writes dist/dalida-ai-extension.zip. Users unzip it, load it unpacked (or you
+Writes dist/dalila-extension.zip. Users unzip it, load it unpacked (or you
 upload the zip to the Chrome Web Store) and only have to paste their token.
 """
 
@@ -15,7 +15,7 @@ from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "extension"
-OUT = ROOT / "dist" / "dalida-ai-extension.zip"
+OUT = ROOT / "dist" / "dalila-extension.zip"
 LOCAL_URL = "http://127.0.0.1:8000"
 
 

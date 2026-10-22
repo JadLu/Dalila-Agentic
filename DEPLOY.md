@@ -1,4 +1,4 @@
-# Deploying Dalida AI on Railway
+# Deploying Dalila on Railway
 
 One service, one replica, one volume. Sized for ~20 users.
 
@@ -35,7 +35,7 @@ Check `https://<name>.up.railway.app/api/health` returns `{"status":"ok",...}`.
 ```
 python scripts/package_extension.py https://<name>.up.railway.app
 ```
-Writes `dist/dalida-ai-extension.zip` with the server URL baked in. Send it to users with
+Writes `dist/dalila-extension.zip` with the server URL baked in. Send it to users with
 their personal token.
 
 ## 7. What each user does

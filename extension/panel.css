@@ -3,15 +3,18 @@
   box-sizing: border-box;
 }
 
-.widget {
+:host {
   /* Brand colour lives here only — change these three to restyle the widget. */
   --accent: #7c3aed;
   --accent-ink: #ffffff;
   --accent-glow: rgba(124, 58, 237, 0.45);
+}
 
+.widget {
   position: fixed;
   right: 20px;
-  bottom: 20px;
+  /* 20px margin + 72px robot + 12px gap: the panel sits just above the robot. */
+  bottom: 104px;
   z-index: 2147483647;
   display: flex;
   flex-direction: column;
@@ -25,7 +28,7 @@
   display: none;
   width: 400px;
   max-width: calc(100vw - 40px);
-  height: min(600px, calc(100vh - 130px));
+  height: min(600px, calc(100vh - 146px));
   flex-direction: column;
   background: #0f1117;
   border: 1px solid #262b36;
@@ -38,32 +41,153 @@
   display: flex;
 }
 
-.launcher {
-  width: 52px;
-  height: 52px;
-  flex: none;
+/* ---------------------------------------------------------------- robot --- */
+.mascot {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 2147483647;
+  width: 72px;
+  height: 72px;
   padding: 0;
   border: none;
   border-radius: 50%;
-  background: var(--accent);
-  color: var(--accent-ink);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  box-shadow: 0 8px 22px var(--accent-glow);
+  background: none;
+  cursor: pointer;
+}
+.mascot:focus-visible {
+  outline: 2px solid #ffffff;
+  outline-offset: 3px;
 }
 
-.launcher:hover {
-  filter: brightness(1.08);
-}
-
-.launcher .ic-close,
-.widget.open .launcher .ic-chat {
-  display: none;
-}
-
-.widget.open .launcher .ic-close {
+.mascot .robot {
   display: block;
+  filter: drop-shadow(0 6px 12px var(--accent-glow));
+  overflow: visible;
+}
+.mascot:hover .robot {
+  filter: drop-shadow(0 6px 14px var(--accent-glow)) brightness(1.08);
+}
+
+.mascot .head {
+  fill: var(--accent);
+}
+.mascot .body {
+  fill: var(--accent);
+  filter: brightness(0.72);
+}
+.mascot .shadow {
+  fill: #000000;
+  opacity: 0.3;
+}
+.mascot .core {
+  fill: #e9ddff;
+}
+.mascot .tip {
+  fill: #f0e8ff;
+}
+.mascot .eye {
+  fill: #f5f0ff;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: blink 5.2s infinite;
+}
+.mascot .mouth {
+  stroke: #b79bff;
+}
+.mascot .float {
+  animation: bob 3.2s ease-in-out infinite;
+}
+
+/* Face tracking: three layers move by different amounts (set from content.js),
+   with the head pivoting at the neck. Units are SVG user units. */
+.mascot .head-g {
+  transform-origin: 32px 46px;
+  transform: translate(calc(var(--hx, 0) * 1px), calc(var(--hy, 0) * 1px))
+    rotate(calc(var(--tilt, 0) * 1deg));
+}
+.mascot .face {
+  transform: translate(calc(var(--fx, 0) * 1px), calc(var(--fy, 0) * 1px));
+}
+.mascot .eyes {
+  transform: translate(calc(var(--ex, 0) * 1px), calc(var(--ey, 0) * 1px));
+}
+
+.mascot-label {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #0f1117;
+  border: 1px solid #262b36;
+  color: #e6e8ee;
+  font: 600 12px/1.4 ui-sans-serif, system-ui, -apple-system, sans-serif;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease-out;
+}
+.mascot:hover .mascot-label,
+.mascot:focus-visible .mascot-label {
+  opacity: 1;
+}
+.mascot.open .mascot-label {
+  opacity: 0;
+}
+
+/* Thinking: the antenna pulses and the eyes scan side to side. */
+.mascot.busy .tip {
+  animation: pulse 0.9s ease-in-out infinite;
+}
+.mascot.busy .eyes {
+  transform: none;
+  animation: scan 1.1s ease-in-out infinite;
+}
+/* Chat open: a wider, happier mouth. */
+.mascot.open .mouth {
+  d: path("M26 34.5q6 5 12 0");
+}
+
+@keyframes bob {
+  50% {
+    transform: translateY(-2.5px);
+  }
+}
+@keyframes blink {
+  0%,
+  94%,
+  100% {
+    transform: scaleY(1);
+  }
+  97% {
+    transform: scaleY(0.1);
+  }
+}
+@keyframes pulse {
+  50% {
+    transform: scale(1.35);
+    transform-box: fill-box;
+    transform-origin: center;
+  }
+}
+@keyframes scan {
+  0%,
+  100% {
+    transform: translateX(-2.4px);
+  }
+  50% {
+    transform: translateX(2.4px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mascot *,
+  .mascot-label {
+    animation: none !important;
+    transition: none !important;
+  }
 }
 
 header {

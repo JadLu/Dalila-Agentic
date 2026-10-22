@@ -17,6 +17,7 @@
   ];
   const MAX_FILE_BYTES = 5 * 1024 * 1024;
   const ACCEPT = ".txt,.md,.markdown,.json,.yaml,.yml,.csv,.log,.pdf,.docx";
+  const WELCOME = "Salam Ana Dalila bech n9dr n3awnk lyuma :)";
 
   // Replaced by the saved id once storage answers (see restoreThread), so the
   // same conversation continues after a page reload.
@@ -45,7 +46,7 @@
     <div class="panel">
       <header>
         <span class="dot" id="dot"></span>
-        <h1>Dalida AI</h1>
+        <h1>Dalila</h1>
         <span class="status" id="status">connecting…</span>
         <span class="spacer"></span>
         <button class="icon" id="newThread" title="Start a new conversation">&#8635;</button>
@@ -69,13 +70,43 @@
         </div>
       </div>
     </div>
-    <button class="launcher" id="launcher" title="Dalida AI">
-      <svg class="ic ic-chat" viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M12 3c-5 0-9 3.3-9 7.4 0 2.3 1.2 4.3 3.1 5.7-.1 1-.6 2.3-1.6 3.4 1.8-.2 3.4-.9 4.6-1.8.9.2 1.9.3 2.9.3 5 0 9-3.3 9-7.6C21 6.3 17 3 12 3z"/></svg>
-      <svg class="ic ic-close" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
-    </button>
     <input type="file" id="file" multiple hidden accept="${ACCEPT}">
   `;
   shadow.appendChild(root);
+
+  // The launcher is a robot, not a round button. It lives outside .widget so it
+  // can roam the viewport while the panel stays anchored in the corner.
+  const bot = document.createElement("button");
+  bot.className = "mascot";
+  bot.id = "launcher";
+  bot.setAttribute("aria-label", "Open Dalila chat");
+  bot.setAttribute("aria-expanded", "false");
+  bot.innerHTML = `
+    <svg class="robot" viewBox="0 0 64 64" width="72" height="72" aria-hidden="true" focusable="false">
+      <ellipse class="shadow" cx="32" cy="61" rx="13" ry="2.5"/>
+      <g class="float">
+        <rect x="21" y="45" width="22" height="12" rx="6" class="body"/>
+        <circle class="core" cx="32" cy="51" r="2.2"/>
+        <g class="head-g">
+          <line x1="32" y1="11" x2="32" y2="5" stroke="#d8c8ff" stroke-width="2" stroke-linecap="round"/>
+          <circle class="tip" cx="32" cy="4.5" r="3.2"/>
+          <rect x="3" y="21" width="6" height="14" rx="3" class="body"/>
+          <rect x="55" y="21" width="6" height="14" rx="3" class="body"/>
+          <rect x="7" y="10" width="50" height="38" rx="15" class="head"/>
+          <path d="M14 22a15 15 0 0 1 15-12h6a15 15 0 0 1 15 12c-10-5-26-5-36 0z" fill="#fff" opacity=".14"/>
+          <g class="face">
+            <rect x="13" y="17" width="38" height="24" rx="11" fill="#0f1117"/>
+            <g class="eyes">
+              <ellipse class="eye" cx="24.5" cy="28" rx="3.4" ry="4.4"/>
+              <ellipse class="eye" cx="39.5" cy="28" rx="3.4" ry="4.4"/>
+            </g>
+            <path class="mouth" d="M27 35.5q5 3 10 0" fill="none" stroke-width="1.8" stroke-linecap="round"/>
+          </g>
+        </g>
+      </g>
+    </svg>
+    <span class="mascot-label">Ask Dalila</span>`;
+  shadow.appendChild(bot);
 
   const $ = (id) => shadow.getElementById(id);
   const log = $("log");
@@ -95,10 +126,74 @@
     if (alive()) return false;
     if (!staleShown) {
       staleShown = true;
-      addBubble("bot error", "Dalida AI was reloaded or updated. Refresh this page to reconnect.");
+      addBubble("bot error", "Dalila was reloaded or updated. Refresh this page to reconnect.");
     }
     return true;
   }
+
+  // ----------------------------------------------------------------- robot ---
+  // The robot stays put in the corner; only its face follows the cursor. Head,
+  // visor and eyes shift by different amounts (and the head tilts a little), so
+  // it reads as turning toward you rather than as eyes sliding around.
+  const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
+  const GAZE_EASE = 0.16; // fraction of the remaining turn covered per 16.7 ms
+  let cursor = null;
+  let gaze = { x: 0, y: 0 };
+  let frame = 0;
+  let lastTime = 0;
+
+  function lookTick(now) {
+    frame = 0;
+    const dt = Math.min(50, now - (lastTime || now));
+    lastTime = now;
+    const k = 1 - Math.pow(1 - GAZE_EASE, dt / 16.7);
+
+    // Direction to the cursor, strongest once it is more than ~120px away.
+    let tx = 0;
+    let ty = 0;
+    if (cursor && !reduceMotion.matches) {
+      const r = bot.getBoundingClientRect();
+      const dx = cursor.x - (r.left + r.width / 2);
+      const dy = cursor.y - (r.top + r.height / 2);
+      const d = Math.hypot(dx, dy) || 1;
+      const strength = Math.min(1, d / 120);
+      tx = (dx / d) * strength;
+      ty = (dy / d) * strength;
+    }
+    gaze = { x: gaze.x + (tx - gaze.x) * k, y: gaze.y + (ty - gaze.y) * k };
+
+    const set = (name, value) => bot.style.setProperty(name, value.toFixed(2));
+    set("--hx", gaze.x * 2.2); // head
+    set("--hy", gaze.y * 1.6);
+    set("--tilt", gaze.x * 7);
+    set("--fx", gaze.x * 3.2); // visor, further than the head
+    set("--fy", gaze.y * 2.4);
+    set("--ex", gaze.x * 3); // eyes, furthest
+    set("--ey", gaze.y * 2.2);
+
+    if (Math.hypot(tx - gaze.x, ty - gaze.y) > 0.004) wake();
+  }
+
+  function wake() {
+    if (!frame) frame = requestAnimationFrame(lookTick);
+  }
+
+  document.addEventListener(
+    "pointermove",
+    (e) => {
+      if (e.pointerType !== "mouse") return;
+      cursor = { x: e.clientX, y: e.clientY };
+      wake();
+    },
+    { passive: true, capture: true }
+  );
+  // Cursor left the window: look straight ahead again.
+  document.documentElement.addEventListener("mouseleave", () => {
+    cursor = null;
+    wake();
+  });
+  window.addEventListener("resize", wake); // the robot's own position moved
+  reduceMotion.addEventListener("change", wake);
 
   // ----------------------------------------------------------- mode pills ---
   for (const option of MODES) {
@@ -147,10 +242,12 @@
   // which is why typing worked but deleting did not. Key events must not leave
   // the widget. Bubble phase, so our own handlers above still run first.
   for (const type of ["keydown", "keyup", "keypress"]) {
-    root.addEventListener(type, (e) => {
-      if (type === "keydown" && e.key === "Escape") closeMenu();
-      e.stopPropagation();
-    });
+    for (const el of [root, bot]) {
+      el.addEventListener(type, (e) => {
+        if (type === "keydown" && e.key === "Escape") closeMenu();
+        e.stopPropagation();
+      });
+    }
   }
 
   chrome.storage.sync.get({ mode: "auto" }).then((saved) => {
@@ -163,6 +260,9 @@
   // ------------------------------------------------------------ chrome ui ---
   function setOpen(open) {
     root.classList.toggle("open", open);
+    bot.classList.toggle("open", open);
+    bot.setAttribute("aria-expanded", String(open));
+    bot.setAttribute("aria-label", open ? "Close Dalila chat" : "Open Dalila chat");
     closeMenu();
     if (open) {
       input.focus();
@@ -170,13 +270,14 @@
     }
   }
 
-  $("launcher").onclick = () => setOpen(!root.classList.contains("open"));
+  bot.onclick = () => setOpen(!root.classList.contains("open"));
   $("hide").onclick = () => setOpen(false);
   $("newThread").onclick = () => {
     if (busy || stale()) return;
     threadId = crypto.randomUUID();
     chrome.storage.local.set({ threadId });
     log.innerHTML = "";
+    addWelcome();
     addNote(`New conversation (${threadId.slice(0, 8)}).`);
   };
 
@@ -291,7 +392,7 @@
       port = chrome.runtime.connect({ name: "aba-chat" });
     } catch {
       trace.remove();
-      addBubble("bot error", "Dalida AI was reloaded or updated. Refresh this page to reconnect.");
+      addBubble("bot error", "Dalila was reloaded or updated. Refresh this page to reconnect.");
       setBusy(false);
       return;
     }
@@ -342,6 +443,7 @@
     busy = value;
     $("send").disabled = value;
     root.classList.toggle("busy", value);
+    bot.classList.toggle("busy", value);
   }
 
   // ------------------------------------------------------------ rendering ---
@@ -356,6 +458,11 @@
     log.appendChild(el);
     scroll();
     return el;
+  }
+
+  function addWelcome() {
+    addBubble("bot", WELCOME);
+    addNote("Ask a question, attach a spec, or describe a flow to build.");
   }
 
   function addNote(text) {
@@ -407,7 +514,9 @@
     insert.textContent = "Insert into canvas";
     const copy = document.createElement("button");
     copy.textContent = "Copy JSON";
-    actions.append(insert, copy);
+    const download = document.createElement("button");
+    download.textContent = "Download JSON";
+    actions.append(insert, copy, download);
 
     const result = document.createElement("div");
     result.className = "result";
@@ -416,6 +525,17 @@
       await navigator.clipboard.writeText(JSON.stringify(flow, null, 2));
       copy.textContent = "Copied";
       setTimeout(() => (copy.textContent = "Copy JSON"), 1200);
+    };
+
+    // Same structure as the flow exports the platform itself produces, so the
+    // file imports like any of them.
+    download.onclick = () => {
+      const blob = new Blob([JSON.stringify(flow, null, 2)], { type: "application/json" });
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      link.download = `${(flow.name || "flow").replace(/[\\/:*?"<>|]+/g, " ").trim()}.json`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
     };
 
     insert.onclick = async () => {
@@ -517,6 +637,7 @@
       );
       if (res && res.ok && res.messages.length) {
         log.innerHTML = "";
+        addBubble("bot", WELCOME);
         for (const m of res.messages) {
           addBubble(m.role === "user" ? "user" : "bot", m.content);
         }
@@ -531,6 +652,6 @@
     }
   }
 
-  addNote("Ready. Ask a question, attach a spec, or describe a flow to build.");
+  addWelcome();
   restoreThread();
 })();

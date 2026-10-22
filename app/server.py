@@ -15,7 +15,14 @@ from langchain_core.messages import HumanMessage
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from pydantic import BaseModel
 
-from app.config import ACCESS_TOKENS, CHECKPOINT_DB, MODEL_NAME, ON_RAILWAY, PERSISTENT_STORAGE
+from app.config import (
+    ACCESS_TOKENS,
+    AGENT_MODELS,
+    CHECKPOINT_DB,
+    MODEL_NAME,
+    ON_RAILWAY,
+    PERSISTENT_STORAGE,
+)
 
 log = logging.getLogger("uvicorn.error")
 from app.files import extract_text
@@ -161,7 +168,7 @@ def index():
 
 @app.get("/api/health")
 def health():
-    return {"status": "ok", "model": MODEL_NAME}
+    return {"status": "ok", "model": MODEL_NAME, "agents": AGENT_MODELS}
 
 
 async def _run_stream(graph, config: dict, content: str, forced_route: str | None = None):

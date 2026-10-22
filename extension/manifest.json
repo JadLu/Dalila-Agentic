@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Dalida AI",
+  "name": "Dalila",
   "version": "0.1.0",
-  "description": "Dalida AI — designs ABA Fusion flows from chat or a spec file and inserts them straight into the canvas.",
+  "description": "Dalila — designs ABA Fusion flows from chat or a spec file and inserts them straight into the canvas.",
   "permissions": ["storage"],
   "host_permissions": [
     "http://127.0.0.1:8000/*",
@@ -14,7 +14,7 @@
     "service_worker": "background.js"
   },
   "action": {
-    "default_title": "Dalida AI — click to show/hide the widget"
+    "default_title": "Dalila — click to show/hide the widget"
   },
   "options_page": "options.html",
   "content_scripts": [

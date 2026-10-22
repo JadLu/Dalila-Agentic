@@ -9,7 +9,7 @@ import json
 
 from langchain_core.tools import tool
 
-from kb import archetypes, components, doc_search
+from kb import archetypes, components, doc_search, langflow_docs
 
 
 @tool
@@ -97,6 +97,19 @@ def search_platform_docs(query: str) -> str:
     return json.dumps(hits, indent=1, ensure_ascii=False)
 
 
+@tool
+def search_langflow_docs(query: str) -> str:
+    """Search the official Langflow documentation (docs.langflow.org, stored as a
+    local snapshot). Use it to learn what a Langflow component or concept is for,
+    its inputs and outputs, and how it is usually wired. Write the query in
+    English. This describes the upstream product: a component that is not in the
+    component registry cannot be built on this platform."""
+    hits = langflow_docs.search(query)
+    if not hits:
+        return f"Nothing in the Langflow documentation snapshot matched '{query}'."
+    return json.dumps(hits, indent=1, ensure_ascii=False)
+
+
 KB_TOOLS = [
     lookup_component,
     find_components,
@@ -106,4 +119,5 @@ KB_TOOLS = [
     get_flow_template,
     explain_flow_template,
     search_platform_docs,
+    search_langflow_docs,
 ]

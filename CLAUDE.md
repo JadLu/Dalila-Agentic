@@ -1,8 +1,8 @@
-# Dalida AI — LangGraph Flow Assistant
+# Dalila — LangGraph Flow Assistant
 
 ## Overview
 
-**Dalida AI** is a hierarchical multi-agent system built with LangGraph that designs ABA Fusion flows from chat or specification files. Users describe flows in natural language; the system builds validated platform JSON that can be inserted directly into the canvas via a browser extension.
+**Dalila** is a hierarchical multi-agent system built with LangGraph that designs ABA Fusion flows from chat or specification files. Users describe flows in natural language; the system builds validated platform JSON that can be inserted directly into the canvas via a browser extension.
 
 ## Project Structure
 
@@ -29,15 +29,18 @@ LangGraph/
 │   ├── components.py       # Registry lookup & port table
 │   ├── archetypes.py       # 3 reference flow templates
 │   ├── doc_search.py       # French platform guide search
+│   ├── langflow_docs.py    # Search over the Langflow docs snapshot
 │   ├── linter.py           # 14 validation rules
 │   ├── assembler.py        # Deterministic IR → platform JSON
 │   ├── tools.py            # 8 LangChain tools bound to converse agent
 │   └── data/
+│       ├── langflow_docs.json  # docs.langflow.org snapshot (72 pages, refreshed by script)
 │       ├── registry.json   # 15 component types + 3 variants each
 │       └── archetypes.json # Translator, Analyst, Secretary flows
 │
 ├── scripts/
 │   ├── extract_schema.py   # Harvest registry/archetypes from context/
+│   ├── fetch_langflow_docs.py  # Refresh kb/data/langflow_docs.json from docs.langflow.org
 │   ├── test_roundtrip.py   # Verify byte-faithful rebuilds
 │   ├── test_linter.py      # Negative tests for the validation rules
 │   └── test_hierarchy.py   # End-to-end agent tests
@@ -75,6 +78,9 @@ OPENAI_MODEL=gpt-4o  # Default; override here
 - **Sessions**: threads persist in SQLite (`CHECKPOINT_DB`, default `data/checkpoints.db`; a mounted volume in production). Each thread id is namespaced by a hash of the caller's token, so users can't read each other's threads. The extension keeps its thread id in `chrome.storage.local`, so a refresh (including the one after "Insert into canvas") resumes the same conversation. Flow cards are not replayed, only the chat text.
 - **Deploy**: single instance (SQLite volume); `railway.json` holds the start command and health check.
 
+### Models (`app/config.py`)
+Each agent has its own model via `get_llm(agent, ...)`: supervisor, converse and reply use `OPENAI_MODEL` (`gpt-4o`); planner and matcher default to `gpt-6-sol`. Override any with `MODEL_SUPERVISOR` / `MODEL_CONVERSE` / `MODEL_PLANNER` / `MODEL_MATCHER` / `MODEL_REPLY`. The GPT-5/GPT-6/o-series reject any `temperature` but the default, so `get_llm` omits it for those families. `/api/health` lists the active models.
+
 ### LangGraph Hierarchy (`app/agents/hierarchy.py`)
 Eight nodes orchestrate the design pipeline:
 1. **supervisor** — Routes to converse or design based on the request (or forced mode)
@@ -94,6 +100,7 @@ Four tiers of lookup, all called by the converse agent's tools:
 | 1 | `components.py` | Registry: exact-match component types, variants, ports | ~0ms |
 | 2 | `archetypes.py` | 3 proven templates (Translator, Analyst, Secretary) | ~0ms |
 | 3 | `doc_search.py` | Semantic search over the French platform guide | ~100ms |
+| 3b | `langflow_docs.py` | Keyword search over the Langflow docs snapshot | ~5ms |
 | 4 | `linter.py` | Validation rules, no lookup | ~1ms |
 
 **Assembler** (`kb/assembler.py`): Takes IR (nodes + logical edges) and produces the exact platform JSON, byte-faithful to the original exports. Handles:
@@ -103,7 +110,7 @@ Four tiers of lookup, all called by the converse agent's tools:
 
 ### Browser Extension (`extension/`)
 Injects a floating widget into the ABA Fusion canvas page (`https://*.abafusion.ai/*`):
-- **Launcher bubble** — bottom-right, toggles the panel open/closed
+- **Robot launcher** — a 72px robot fixed bottom-right that toggles the panel. It never moves; its head, visor and eyes turn toward the cursor (`lookTick` in `content.js`, layers in `panel.css`). Antenna pulses and eyes scan while a request runs; smile widens when the chat is open; tracking is off under `prefers-reduced-motion`
 - **Mode selector** — Auto / Simple Q&A / Build Flow
 - **File attachment** — `.txt`, `.md`, `.json`, `.pdf`, `.docx` up to 5MB each
 - **Insert to canvas** — calls `POST /api/v1/flows/` using your logged-in session
@@ -148,11 +155,23 @@ The last built IR stays in thread state, so a follow-up can change it instead of
 
 `scripts/test_edit.py` checks this against the live model: build, edit in auto mode, then a plain question.
 
+### Langflow Knowledge First
+ABA Fusion is built on Langflow, so the agents read Langflow's own documentation before designing. The docs are a **snapshot** (`kb/data/langflow_docs.json`, built by `scripts/fetch_langflow_docs.py` from docs.langflow.org; MIT-licensed), not a live fetch: fast, offline, identical on every deploy, and a web page can never inject instructions at runtime. Re-run the script to refresh it.
+- **planner** — `_langflow_knowledge` runs *before* planning: a small model turns the request (any language) into an English query, the top excerpts go into the planner prompt as reference text, and the pages used are kept in state (`knowledge`).
+- **converse** — has a `search_langflow_docs` tool for upstream questions.
+- **reply** — ends with a short "Langflow docs consulted" line.
+- **The docs never widen what can be built.** They describe upstream Langflow (which has Smart Router, If-Else, hundreds of bundles). Only the 15 registry component types can be assembled, and the linear-chain rule overrides the docs. The planner prompt says so explicitly.
+- **Output format** is unchanged: the deterministic assembler emits the same structure as `context/*.json` (`scripts/test_roundtrip.py`), with Copy JSON and Download JSON on the flow card.
+
+`scripts/test_langflow_docs.py` (offline) checks the search; `scripts/fetch_langflow_docs.py` skips bundles, API reference and deployment pages.
+
 ### Inherited Placeholders Are Reported, Not Hidden
 Every generated flow inherits some fields verbatim from the reference exports: `Webhook.endpoint` (`BACKEND_URL`), `LanguageModelComponent.api_key` (empty), and `OrchestratorCallback.callback_url` — which still points at the original author's now-dead Cloudflare tunnel. `_setup_todos()` collects these and the reply must list them, so the assistant can never claim a flow needs no configuration while the response has nowhere real to go.
 
 ### Language Preservation
-The system reads French component names and guide content, but **always answers in the user's language**. The language rule is the first instruction in every LLM prompt.
+The system reads French component names and guide content, but **always answers in the user's language**. The language is detected once per turn from the user's *own typed words* (never attachments) and stored in state as `language`: the supervisor returns it with the route (`Route.language`), or `_detect_language` does when the mode selector forces a route. Converse and reply both get an explicit `REPLY LANGUAGE` line (`_language_rule`), so a model never has to guess from French context. The detector names dialect and script (e.g. "Moroccan Arabic (Darija) written in Latin letters") and the reply mirrors that script. Language-neutral messages ("ok") keep the previous language. `_split_attachments` strips uploaded documents from the transcript and the language input.
+
+`scripts/test_language.py` checks detection against the live model.
 
 ### No Tool JSON in Answers
 Tool results (registry, archetype specs) are consumed by the LLM but never streamed to the user. Answers are prose only.
@@ -173,8 +192,10 @@ pip install -r requirements.txt
 cp .env.example .env
 # Edit .env with your OPENAI_API_KEY
 
-# Start the backend
-uvicorn app.server:app --port 8000
+# Start the backend. --reload picks up code changes; without it the server
+# keeps running the code it started with (a stale server once kept answering
+# in the wrong language after the fix was already in the repo).
+uvicorn app.server:app --port 8000 --reload --reload-dir app --reload-dir kb
 
 # Install the extension
 # 1. chrome://extensions → Developer mode
@@ -208,6 +229,7 @@ python scripts/test_hierarchy.py
 | Fan-in errors on branching requests | No merge component exists | Constraint now explicit; loops condition into node prompt |
 | Flow ignores the use case entirely | Linter checked wiring, not content | Planner emits stage instructions; `missing_business_logic` gates delivery |
 | Answer vanishes from the response | Result wired into `model_label` (metadata) | `meta_field_as_payload` warning; route it through `packet` |
+| Reply in French to a Darija message | Latin-letter Arabic dialect looks like French, and French attachments/instructions dominated the prompt | Language detected from typed words only and passed explicitly (`REPLY LANGUAGE`) |
 | Flow "needs no configuration" but does | Placeholders inherited from exports | `_setup_todos()` lists endpoint, api_key, callback_url in every reply |
 
 ---
