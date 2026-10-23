@@ -14,9 +14,11 @@ Run again whenever new/updated exports land in context/:
 import glob
 import hashlib
 import json
+import sys
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PROJECT_ROOT))
 CONTEXT_DIR = PROJECT_ROOT / "context"
 KB_DATA = PROJECT_ROOT / "kb" / "data"
 
@@ -129,6 +131,23 @@ def instance_params(spec: dict) -> dict:
     return out
 
 
+def add_generic(registry: dict) -> None:
+    """Register the generic components (kb/generic_components.py). They are not in
+    any export, so every registry rebuild has to put them back."""
+    from kb.generic_components import generic_node_specs
+
+    for ctype, (spec, measured) in generic_node_specs(registry).items():
+        vhash = variant_hash(spec)
+        node = {"data": {"type": ctype}, "measured": measured}
+        registry[ctype] = {
+            "type": ctype,
+            "variants": {vhash: build_variant(spec, node, "generic", vhash)},
+            "default_variant": vhash,
+            "seen_in": ["generic"],
+            "generic": True,
+        }
+
+
 def extract() -> tuple[dict, dict]:
     registry: dict[str, dict] = {}
     archetypes: dict[str, dict] = {}
@@ -201,6 +220,7 @@ def extract() -> tuple[dict, dict]:
             entry["variants"], key=lambda h: len(entry["variants"][h]["seen_in"])
         )
 
+    add_generic(registry)
     return registry, archetypes
 
 

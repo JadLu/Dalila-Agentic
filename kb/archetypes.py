@@ -1,7 +1,9 @@
 """Tier 2: canonical flow templates harvested from the reference agents.
 
-Reusing a proven topology beats generating nodes from scratch, so the planner
-starts from an archetype whenever the request resembles one.
+These are the three reference agents. They show the platform's JSON format and
+answer questions about how those agents work; the planner never starts a new
+flow from them. One is attached to the matcher only when the user explicitly
+asks to rebuild or adapt that named agent.
 """
 
 import json

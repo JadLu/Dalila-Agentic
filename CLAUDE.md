@@ -27,7 +27,8 @@ LangGraph/
 │
 ├── kb/                     # Knowledge base (tiers 1–4)
 │   ├── components.py       # Registry lookup & port table
-│   ├── archetypes.py       # 3 reference flow templates
+│   ├── archetypes.py       # 3 reference agents (format + explicit-rebuild only)
+│   ├── generic_components.py  # LLMStep + ResultEnvelope (embedded Python, export node shape)
 │   ├── doc_search.py       # French platform guide search
 │   ├── langflow_docs.py    # Search over the Langflow docs snapshot
 │   ├── linter.py           # 14 validation rules
@@ -35,11 +36,13 @@ LangGraph/
 │   ├── tools.py            # 8 LangChain tools bound to converse agent
 │   └── data/
 │       ├── langflow_docs.json  # docs.langflow.org snapshot (72 pages, refreshed by script)
-│       ├── registry.json   # 15 component types + 3 variants each
+│       ├── registry.json   # 17 component types (15 harvested + 2 generic)
 │       └── archetypes.json # Translator, Analyst, Secretary flows
 │
 ├── scripts/
-│   ├── extract_schema.py   # Harvest registry/archetypes from context/
+│   ├── extract_schema.py   # Harvest registry/archetypes from context/ (re-adds the generic components)
+│   ├── build_generic_components.py  # Refresh only the generic registry entries
+│   ├── test_generic.py     # Offline: generic flow lints/assembles, embedded code runs
 │   ├── fetch_langflow_docs.py  # Refresh kb/data/langflow_docs.json from docs.langflow.org
 │   ├── test_roundtrip.py   # Verify byte-faithful rebuilds
 │   ├── test_linter.py      # Negative tests for the validation rules
@@ -85,7 +88,7 @@ Each agent has its own model via `get_llm(agent, ...)`: supervisor, converse and
 Eight nodes orchestrate the design pipeline:
 1. **supervisor** — Routes to converse or design based on the request (or forced mode)
 2. **converse** — Q&A with KB tools (lookup, archetypes, doc search)
-3. **planner** — Stages the flow; suggests a base archetype
+3. **planner** — Designs the stages from scratch for the request (`base_archetype` only when a reference agent is named)
 4. **matcher** — Generates component IR (nodes + edges)
 5. **assembler** — Deterministic IR → platform JSON
 6. **linter** — Validates (14 rules: empty flow, orphan nodes, type mismatch, fan-in, branching, etc.) plus the business-logic gate below
@@ -98,7 +101,7 @@ Four tiers of lookup, all called by the converse agent's tools:
 | Tier | File | Purpose | Speed |
 |------|------|---------|-------|
 | 1 | `components.py` | Registry: exact-match component types, variants, ports | ~0ms |
-| 2 | `archetypes.py` | 3 proven templates (Translator, Analyst, Secretary) | ~0ms |
+| 2 | `archetypes.py` | 3 reference agents: JSON format + Q&A; a template only on an explicit "rebuild X" | ~0ms |
 | 3 | `doc_search.py` | Semantic search over the French platform guide | ~100ms |
 | 3b | `langflow_docs.py` | Keyword search over the Langflow docs snapshot | ~5ms |
 | 4 | `linter.py` | Validation rules, no lookup | ~1ms |
@@ -137,12 +140,22 @@ Two further rules guard the same area:
 - `llm_input_wired` — nothing may wire *into* a `LanguageModelComponent`. It is a model-config node; request data flows through a processor's `packet` + `llm` pair.
 - `meta_field_as_payload` (warning) — `model_label` is copied into `meta.model`, never the response body.
 
+### Designed From Scratch, Not From the Reference Agents
+`context/*.json` define the **JSON format** and nothing else. The builder designs each flow for the request in front of it; it never starts from the Translator, Analyst or Secretary.
+- **Why flows used to look alike:** the prompts pushed the planner/matcher to reuse a "proven shape", *and* 9 of the 15 harvested types (`ProcessExtractor`, `ProcessValidator`, `BpmnBuilder`, `ResponseEnvelope`, `ProcessAnalyst`, `AnalysisValidator`, `AnalystResponseEnvelope`, `ImageError`, `SecretaryResponseEnvelope`) have BPMN/report behaviour fixed in their Python, which a prompt param cannot change.
+- **Generic blocks** (`kb/generic_components.py`): `LLMStep` (runs its own instruction on the request + earlier steps' results, stores the answer under `step_name`, optional `expect_json` + `required_keys` with one retry) and `ResultEnvelope` (steps → `{status, payload, error, meta}`). Chain as many `LLMStep` as the design needs. Reused as-is: `Webhook`, `ChatInput`, `RequestParser`, `LanguageModelComponent`, `OrchestratorCallback` (generic HMAC POST: the CRM case), `ChatOutput`.
+- **Port table** tags the nine fixed-behaviour types `[BPMN/report]` (`DOMAIN_SPECIFIC` in `kb/components.py`); the matcher is told to use them only for process-modelling, process-analysis or process-PDF requests.
+- **Archetypes are explicit-only:** `base_archetype` is set only when the user names a reference agent; the matcher then keeps its wiring and prompts verbatim.
+- **Adding a generic component:** write its code and field list in `kb/generic_components.py` (field templates are cloned from real harvested nodes via `_DONORS`), run `scripts/build_generic_components.py`, add it to `scripts/test_generic.py`.
+- **Not verified offline:** the platform has never imported these two components. After a change to them, import a generated flow and run it once.
+- **Known limit:** an `LLMStep` cannot *retrieve* anything. A flow that says "search the internal documentation" only has the model answer from its own knowledge until a retrieval component (e.g. Fusion Knowledge) is exported from the platform into `context/`.
+
 ### Wiring Correctness ≠ Flow Correctness
 `lint_ir` only sees components and edges, so an archetype with renamed node ids passes it cleanly while containing **none of the user's subject matter**. This is the failure mode that produced a "support ticket triage" flow with no mention of billing, technical, documentation lookup or CRM anywhere in it.
 
 The fix spans all three agents:
 - **planner** — each `Stage` carries an `instruction`: the real business rules from the request (category names, per-case behaviour, output shape, destination systems), written in the user's language.
-- **matcher** — rule 9 requires copying each stage instruction into that node's prompt param: `system_prompt` on `ProcessExtractor` / `ProcessAnalyst`, `repair_prompt` on `ProcessValidator` / `AnalysisValidator`. Renaming a node does nothing; the behaviour lives entirely in that param.
+- **matcher** — rule 9 requires copying each stage instruction into that node's prompt param: `system_prompt` on `LLMStep` (and `ProcessExtractor` / `ProcessAnalyst`), `repair_prompt` on `ProcessValidator` / `AnalysisValidator`. Renaming a node does nothing; the behaviour lives entirely in that param.
 - **linter node** (`_missing_business_logic` in `hierarchy.py`, not `lint_ir`) — if the plan extracted instructions but no node carries one, raises `missing_business_logic` and sends it back through the repair loop. It stays silent for straight archetype rebuilds, whose logic lives in component code and which therefore produce no stage instructions.
 
 ### Clarify Before Building (≥90% sure)
@@ -223,6 +236,9 @@ python scripts/test_roundtrip.py
 # Linter validation (negative cases for the rules)
 python scripts/test_linter.py
 
+# Generic components: lint + assemble + run their embedded code (offline)
+python scripts/test_generic.py
+
 # End-to-end hierarchy tests
 python scripts/test_hierarchy.py
 ```
@@ -238,6 +254,7 @@ python scripts/test_hierarchy.py
 | Tool JSON in answers | Token filter too broad | Filter now checks message type, not just node |
 | Flow card on plain question | Thread state never cleared | Card emitted only when `assembler` ran |
 | Fan-in errors on branching requests | No merge component exists | Constraint now explicit; loops condition into node prompt |
+| Every flow looks like a reference agent | Prompts reused a "proven shape"; palette was BPMN-specific parts | Design from scratch with `LLMStep`; archetype only on explicit request |
 | Flow ignores the use case entirely | Linter checked wiring, not content | Planner emits stage instructions; `missing_business_logic` gates delivery |
 | Answer vanishes from the response | Result wired into `model_label` (metadata) | `meta_field_as_payload` warning; route it through `packet` |
 | Reply in French to a Darija message | Latin-letter Arabic dialect looks like French, and French attachments/instructions dominated the prompt | Language detected from typed words only and passed explicitly (`REPLY LANGUAGE`) |

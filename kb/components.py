@@ -144,6 +144,17 @@ def components_accepting(data_type: str) -> list[str]:
     )
 
 
+# Parts of the three reference agents whose behaviour is fixed in their Python
+# (BPMN extraction, "exactly 5 recommendations", the PDF report). A prompt param
+# cannot change what they do, so the matcher is told to use them only for
+# requests that are actually about process modelling, analysis or that report.
+DOMAIN_SPECIFIC = {
+    "ProcessExtractor", "ProcessValidator", "BpmnBuilder", "ResponseEnvelope",
+    "ProcessAnalyst", "AnalysisValidator", "AnalystResponseEnvelope",
+    "ImageError", "SecretaryResponseEnvelope",
+}
+
+
 def port_table() -> str:
     """Dense, promptable wiring table for every buildable component."""
     lines = []
@@ -159,6 +170,10 @@ def port_table() -> str:
             or "-"
         )
         suffix = f"  [{len(entry['variants'])} variants]" if len(entry["variants"]) > 1 else ""
+        if ctype in DOMAIN_SPECIFIC:
+            suffix += "  [BPMN/report]"
+        elif entry.get("generic"):
+            suffix += "  [generic]"
         lines.append(f"{ctype}{suffix}\n    in : {ins}\n    out: {outs}")
     return "\n".join(lines)
 

@@ -60,14 +60,15 @@ def components_by_port(data_type: str, direction: str = "produces") -> str:
 
 @tool
 def list_flow_templates() -> str:
-    """List the proven flow archetypes harvested from the platform's reference
-    agents. Prefer adapting one of these over designing a flow from scratch."""
+    """List the reference agents (flow archetypes) harvested from the platform's reference
+    agents. They show what those three agents do and the platform's JSON format; new
+    flows are designed from scratch, not adapted from them."""
     return json.dumps(archetypes.list_archetypes(), indent=1, ensure_ascii=False)
 
 
 @tool
 def get_flow_template(slug: str) -> str:
-    """Get a flow archetype as a ready-to-adapt structure of nodes and edges.
+    """Get a reference agent's nodes and edges, to explain how it works.
     Accepts a slug or partial name such as 'Translator' or 'Agent 2'."""
     arch = archetypes.get_archetype(slug)
     if arch is None:

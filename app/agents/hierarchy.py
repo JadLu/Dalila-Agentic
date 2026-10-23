@@ -125,7 +125,11 @@ class FlowPlan(BaseModel):
     summary: str = Field(description="One or two sentences describing the flow.")
     base_archetype: str | None = Field(
         default=None,
-        description="Slug of the archetype to adapt, or null to design from scratch.",
+        description=(
+            "Null for almost every request: the flow is designed from scratch. Set a "
+            "reference agent's slug ONLY when the user explicitly asks to rebuild or "
+            "adapt that named agent (Translator, Analyst, Secretary)."
+        ),
     )
     edits_existing: bool = Field(
         default=False,
@@ -565,7 +569,7 @@ guide, component display names, archetype descriptions) is largely in French.
 That must never change the language you answer in. Never reply in a language
 the user has not used.
 
-You have tools covering the component registry, the proven flow archetypes
+You have tools covering the component registry, the reference agents (flow archetypes)
 (Translator, Analyst, Secretary), the platform guide and the official Langflow
 documentation. Use them rather than guessing: component schemas and node wiring
 must come from the registry. For questions about Langflow itself (what a
@@ -706,16 +710,29 @@ def clarify(state: FlowState) -> dict:
 
 PLANNER_PROMPT = """You are the Workflow Planner for the ABA Fusion platform.
 
-Turn the user's request into an ordered list of pipeline stages. Think in terms
-of the platform's proven shape:
+Design the flow from scratch for THIS request. Work out what the system has to
+do, then decide the stages yourself: how many there are, what each is
+responsible for, and in what order. Do not start from an existing agent and do
+not copy its shape; a flow that happens to resemble the Translator, Analyst or
+Secretary only because those exist is a wrong answer.
 
-    Webhook / ChatInput -> RequestParser -> LLM processing -> Validator
-    -> ResponseEnvelope -> OrchestratorCallback -> ChatOutput
+The usual skeleton around your own stages is:
 
-"LLM processing" is never the LanguageModelComponent itself — it is a
-dedicated processor component (packet in, packet_out out, plus an 'llm'
-input) that the LanguageModelComponent merely configures. One
-LanguageModelComponent is shared by every processing stage in the pipeline.
+    Webhook / ChatInput -> RequestParser -> [your LLM stages]
+    -> ResultEnvelope -> OrchestratorCallback / ChatOutput
+
+Each stage of your own is one LLMStep: a generic AI step that runs the
+instruction you write for it on the request and the earlier stages' results.
+Chain as many as the design needs (classify, look up, draft, check, format…),
+one responsibility each, named in the request's own vocabulary. The
+BPMN/report-specific components (ProcessExtractor, ProcessValidator,
+BpmnBuilder, ResponseEnvelope, ProcessAnalyst, AnalysisValidator,
+AnalystResponseEnvelope, ImageError, SecretaryResponseEnvelope) have behaviour
+fixed in code, so plan them ONLY when the request is itself about business
+process modelling, process analysis or a process PDF report.
+
+A processing stage is never the LanguageModelComponent itself: it only supplies
+the model. One LanguageModelComponent is shared by every processing stage.
 
 The platform has no branch, router, condition or merge component, so a flow is
 always one linear chain of stages. Never plan parallel or conditional branches.
@@ -733,9 +750,9 @@ result is sent. If the request names systems, categories or formats, they must
 appear in an instruction. Write instructions in the same language as the
 request.
 
-If an existing archetype already matches the request, set base_archetype to its
-slug so it can be adapted instead of rebuilt. Keep stage names coarse: one
-stage per component.
+Leave base_archetype null unless the user explicitly names one of the reference
+agents and asks to rebuild or adapt it. Keep stage names coarse: one stage per
+component.
 
 LANGFLOW KNOWLEDGE. The message may include "Langflow documentation
 excerpts". ABA Fusion is built on Langflow, so use them to understand what a
@@ -824,7 +841,8 @@ def planner(state: FlowState) -> dict:
                 content=(
                     f"{current}"
                     f"{_knowledge_block(hits)}"
-                    f"Available archetypes:\n{json.dumps(catalog, indent=1, ensure_ascii=False)}\n\n"
+                    f"Reference agents (only if the user explicitly asks to rebuild one; never a template): "
+                    f"{', '.join(a['slug'] for a in catalog)}\n\n"
                     f"Buildable component types: {', '.join(components.known_types())}\n\n"
                     f"Conversation:\n{_transcript(state)}\n\n"
                     f"Request: {_request_text(state)}"
@@ -873,34 +891,41 @@ Convert the plan into concrete component instances and wiring. Rules:
    INTO its 'input_value' or 'system_message' — set those with params if
    needed, never with an edge. It never appears mid-pipeline carrying request
    data; request data only ever flows through Data/Message ports between
-   RequestParser, Process*-style nodes (packet in -> packet_out out) and
-   ResponseEnvelope.
+   RequestParser, processor nodes (packet in -> packet_out out) and a
+   ResultEnvelope.
 4b. To run pipeline data through the model, route it through a processor
    component that has both a 'packet' (Data) input and an 'llm'
-   (LanguageModel) input — e.g. ProcessExtractor, ProcessValidator,
-   ProcessAnalyst, AnalysisValidator, or the archetype's equivalent. If
-   reusing an archetype, keep its processor nodes even when the business
-   purpose differs slightly — repurpose via params/description rather than
-   inventing a new type or routing Data straight into the LanguageModelComponent.
+   (LanguageModel) input. The default processor is LLMStep: use one per stage
+   of the plan, chained packet_out -> packet. Types tagged [BPMN/report] in the
+   port table have behaviour fixed in code (BPMN steps, "exactly 5
+   recommendations", a PDF); use them only when the request is about process
+   modelling, process analysis or that report, never to stand in for an
+   unrelated stage. Never route Data straight into the LanguageModelComponent.
 5. Every flow needs an entry point (Webhook or ChatInput) and a terminal
    (OrchestratorCallback or ChatOutput), and the terminal's required input
    field must end up connected — check the port table for which field on the
    terminal node is required before finishing.
-6. When adapting an archetype, keep its proven wiring and change only what the
-   request requires.
+6. Design the wiring yourself from the plan. An 'Archetype to adapt' block is
+   present only when the user explicitly asked to rebuild one of the reference
+   agents; then keep its wiring AND its existing prompt params verbatim (rule 9
+   does not overwrite a stage the request leaves unchanged) and change only what
+   the request requires. Otherwise never imitate a reference agent's node list
+   or order.
 7. Set params only when the request calls for a specific value.
 8. Every stage in the plan must map to at least one node. Do not merge two
-   stages into one node — if the plan has separate extraction and validation
-   stages, emit both ProcessExtractor and a validator.
+   stages into one node — two plan stages are two LLMStep nodes, each with its
+   own instruction.
 9. CARRY THE BUSINESS LOGIC. Wiring alone is never the answer: an archetype's
    pipeline with the node ids renamed, and none of the request's actual subject
    matter in it, is a wrong flow. Whenever a plan stage has an 'instruction',
-   copy it into that node's prompt param — 'system_prompt' on ProcessExtractor
-   and ProcessAnalyst, 'repair_prompt' on ProcessValidator and
+   copy it into that node's prompt param — 'system_prompt' on LLMStep (and on
+   ProcessExtractor / ProcessAnalyst), 'repair_prompt' on ProcessValidator and
    AnalysisValidator — as a full instruction, keeping the request's category
    names, conditions, output fields and destination systems. Renaming a node
-   'ProcessExtractor-billing' does nothing on its own; the behaviour lives
-   entirely in that param.
+   'LLMStep-billing' does nothing on its own; the behaviour lives entirely in
+   that param. On an LLMStep also set 'step_name' (a short snake_case key for
+   its result) and, when a later stage or the caller needs structured output,
+   'expect_json' true with 'required_keys'.
 10. Conditional behaviour is text, never topology. "If it is a billing issue do
    X, otherwise do Y" becomes ONE processing node whose system_prompt spells out
    both cases and tells the model which to apply. Never emit a second node, a
@@ -935,7 +960,7 @@ def matcher(state: FlowState) -> dict:
         archetype = None  # the existing flow is the base, not a template
     if archetype:
         context.append(
-            "Archetype to adapt (proven wiring — reuse it):\n"
+            "Reference agent to adapt (the user asked for it by name):\n"
             f"{json.dumps(archetype, indent=1, ensure_ascii=False)}"
         )
 

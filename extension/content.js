@@ -618,6 +618,21 @@
     };
 
     let res = await attempt(flow.name);
+    if (res.status === 401) {
+      // The platform's access token is short-lived and its own client renews it
+      // on a 401; a bare fetch has no such interceptor, so do the same here.
+      const renewed = await fetch(`${base}/api/v1/refresh`, {
+        method: "POST",
+        headers,
+        credentials: "include",
+      }).catch(() => null);
+      if (!renewed || !renewed.ok) {
+        throw new Error(
+          "your platform session has expired — reload this page to sign in again, then retry (or set a Platform API key in the extension settings)"
+        );
+      }
+      res = await attempt(flow.name);
+    }
     if (res.status === 400 || res.status === 409) {
       // Most often a name collision — retry once under a distinct name.
       res = await attempt(`${flow.name} ${new Date().toTimeString().slice(0, 8)}`);
