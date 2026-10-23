@@ -6,10 +6,15 @@ The server shows the "Insert into canvas" card whenever the assembler ran, so
 "the assembler ran this turn" is what proves the card appears for an edit.
 """
 
+import os
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+# These tests exercise the build pipeline itself; the clarify gate has its own
+# test (test_clarify.py), so it is switched off here.
+os.environ.setdefault("CLARIFY_THRESHOLD", "0")
 
 from langchain_core.messages import HumanMessage  # noqa: E402
 
@@ -69,7 +74,7 @@ def main() -> int:
     second = state["ir"]
     print("  nodes:", [n["id"] for n in second["nodes"]])
     kept = {n["id"] for n in first["nodes"]} & {n["id"] for n in second["nodes"]}
-    failures += check("routed to the design path", visited[:2] == ["supervisor", "planner"])
+    failures += check("routed to the design path", visited[:2] == ["supervisor", "clarify"] and "planner" in visited)
     failures += check("assembler ran, so the card is emitted", "assembler" in visited and bool(state.get("flow_json")))
     failures += check("planner treated it as an edit", bool((state.get("plan") or {}).get("edits_existing")))
     failures += check("existing nodes were kept", len(kept) >= len(first["nodes"]) - 1)

@@ -30,9 +30,12 @@ def main() -> int:
         return 1
 
     manifest = json.loads((SRC / "manifest.json").read_text(encoding="utf-8"))
-    pattern = f"{url}/*"
-    if pattern not in manifest["host_permissions"] and not parts.netloc.endswith(".up.railway.app"):
-        manifest["host_permissions"].append(pattern)
+    # Ship only the hosts the released extension talks to: the platform and this
+    # one server. The local-dev entries and the *.up.railway.app wildcard are for
+    # development, and the Chrome Web Store review rejects unneeded permissions.
+    dev_hosts = {"http://127.0.0.1:8000/*", "http://localhost:8000/*", "https://*.up.railway.app/*"}
+    hosts = [h for h in manifest["host_permissions"] if h not in dev_hosts]
+    manifest["host_permissions"] = [f"{url}/*"] + hosts
 
     OUT.parent.mkdir(exist_ok=True)
     with zipfile.ZipFile(OUT, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -51,6 +54,11 @@ def main() -> int:
                 data = path.read_bytes()
             zf.writestr(name, data)
     print(f"Wrote {OUT} with server URL {url}")
+    print(f"Hosts: {manifest['host_permissions']}")
+    print(f"Version {manifest['version']}: the Store rejects an upload whose version is not "
+          "higher than the published one, so bump it in extension/manifest.json first.")
+    if "icons" not in manifest:
+        print("warning: manifest has no icons; the Chrome Web Store needs a 128x128 icon.")
     return 0
 
 

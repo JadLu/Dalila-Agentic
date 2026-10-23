@@ -4,10 +4,15 @@
 """
 
 import json
+import os
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+# These tests exercise the build pipeline itself; the clarify gate has its own
+# test (test_clarify.py), so it is switched off here.
+os.environ.setdefault("CLARIFY_THRESHOLD", "0")
 
 from langchain_core.messages import HumanMessage  # noqa: E402
 

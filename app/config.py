@@ -16,10 +16,16 @@ STRONG_MODEL = "gpt-6-sol"
 AGENT_MODELS = {
     "supervisor": os.getenv("MODEL_SUPERVISOR") or MODEL_NAME,
     "converse": os.getenv("MODEL_CONVERSE") or MODEL_NAME,
+    "clarifier": os.getenv("MODEL_CLARIFIER") or STRONG_MODEL,
     "planner": os.getenv("MODEL_PLANNER") or STRONG_MODEL,
     "matcher": os.getenv("MODEL_MATCHER") or STRONG_MODEL,
     "reply": os.getenv("MODEL_REPLY") or MODEL_NAME,
 }
+
+# How sure (0-100) the clarifier must be of the spec before a flow is built;
+# below it, Dalila asks questions first. 0 builds immediately (used by the
+# pipeline tests).
+CLARIFY_THRESHOLD = int(os.getenv("CLARIFY_THRESHOLD", "90"))
 
 # Model families that only accept the default temperature: sending any other
 # value (even 0) is a 400 error, so the parameter must be left out entirely.

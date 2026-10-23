@@ -181,11 +181,17 @@ async def _run_stream(graph, config: dict, content: str, forced_route: str | Non
             stream_mode=["updates", "messages"],
         ):
             if mode == "updates":
-                for node in chunk:
+                for node, update in chunk.items():
                     ran_nodes.add(node)
                     if node != seen_node:
                         seen_node = node
                         yield _sse({"type": "node", "name": node})
+                    # The clarifier's questions are formatted in code, not streamed
+                    # by a model, so they arrive here whole rather than as tokens.
+                    if node == "clarify" and update:
+                        for msg in update.get("messages") or []:
+                            if getattr(msg, "content", ""):
+                                yield _sse({"type": "token", "content": msg.content})
             elif mode == "messages":
                 msg, meta = chunk
                 text = getattr(msg, "content", "")

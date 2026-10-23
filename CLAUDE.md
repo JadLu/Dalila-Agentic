@@ -145,6 +145,16 @@ The fix spans all three agents:
 - **matcher** — rule 9 requires copying each stage instruction into that node's prompt param: `system_prompt` on `ProcessExtractor` / `ProcessAnalyst`, `repair_prompt` on `ProcessValidator` / `AnalysisValidator`. Renaming a node does nothing; the behaviour lives entirely in that param.
 - **linter node** (`_missing_business_logic` in `hierarchy.py`, not `lint_ir`) — if the plan extracted instructions but no node carries one, raises `missing_business_logic` and sends it back through the repair loop. It stays silent for straight archetype rebuilds, whose logic lives in component code and which therefore produce no stage instructions.
 
+### Clarify Before Building (≥90% sure)
+Design requests pass through a **`clarify`** node before the planner: `supervisor → clarify → (ask → END | ready → planner …)`. It runs in Auto and Build Flow modes.
+- **Scoring is computed, not self-reported.** The clarifier (`SpecReview`, model key `clarifier`, default `gpt-6-sol`) rates six fixed dimensions (purpose, input/trigger, processing rules, output, external systems, platform fit) as clear / assumed / missing. `_confidence()` turns that into 0–100: clear 1.0, assumed 0.75, missing 0, with rules ×2 and output and platform fit ×1.5.
+- **Build when** the score is ≥ `CLARIFY_THRESHOLD` (env, default 90), or the user waives ("ok", "build it now"), or `MAX_CLARIFY_ROUNDS` (3) rounds were asked. Otherwise it asks at most 5 numbered questions, each with a suggested default, formatted in code and streamed by `server.py` from the `updates` event. No percentage is shown while asking.
+- **State:** `awaiting_answers` makes the supervisor treat the next message (even "ok") as answers. `dialog_start` marks where the request began. `_route_update` does this bookkeeping.
+- **The brief is the request.** After Q&A the last message is only an answer, so the planner, matcher and Langflow lookup read `_request_text()`: the clarifier's consolidated `brief` plus the dialog's attached documents.
+- **Reply** opens with a bold `**Confidence: N%**` line, always in English whatever the reply language (product decision), and lists assumptions. Its other headings (`labels`: assumptions, still to configure, docs consulted, setup explanations) are translated by the clarifier and copied verbatim, because a model shown an English heading keeps it English. The confidence instruction is only added when there is a real score; otherwise the model invents "100%".
+- **Widget:** `renderRich()` turns `**…**` into `<b>` built from DOM nodes, never innerHTML.
+- `scripts/test_clarify.py` (live) covers vague, detailed, answers, "ok", the round cap and Darija. Pipeline tests set `CLARIFY_THRESHOLD=0`, which skips the gate without a model call.
+
 ### Editing an Existing Flow
 The last built IR stays in thread state, so a follow-up can change it instead of starting over.
 - **supervisor** — is told the current flow (`_flow_digest`) and routes *any* change request, however short ("make it stricter"), to design. Only pure questions go to converse.
@@ -192,10 +202,11 @@ pip install -r requirements.txt
 cp .env.example .env
 # Edit .env with your OPENAI_API_KEY
 
-# Start the backend. --reload picks up code changes; without it the server
-# keeps running the code it started with (a stale server once kept answering
-# in the wrong language after the fix was already in the repo).
-uvicorn app.server:app --port 8000 --reload --reload-dir app --reload-dir kb
+# Start the backend, and RESTART it after every code change: the server keeps
+# running the code it started with. Do not rely on --reload here: inside the
+# OneDrive folder on Windows it logs "Reloading..." but never restarts the
+# worker, so it silently keeps serving old code.
+uvicorn app.server:app --port 8000
 
 # Install the extension
 # 1. chrome://extensions → Developer mode
@@ -230,6 +241,9 @@ python scripts/test_hierarchy.py
 | Flow ignores the use case entirely | Linter checked wiring, not content | Planner emits stage instructions; `missing_business_logic` gates delivery |
 | Answer vanishes from the response | Result wired into `model_label` (metadata) | `meta_field_as_payload` warning; route it through `packet` |
 | Reply in French to a Darija message | Latin-letter Arabic dialect looks like French, and French attachments/instructions dominated the prompt | Language detected from typed words only and passed explicitly (`REPLY LANGUAGE`) |
+| Flow built on guesses from a vague request | No check on spec completeness | `clarify` gate scores the spec and asks until ≥90% |
+| Reply invents "Confidence: 100%" | Confidence instruction present with no score | Instruction added only when `confidence` is set |
+| Fix "doesn't work" after a change | Local server still runs old code (`--reload` broken on OneDrive) | Restart uvicorn; compare process start time with file mtimes |
 | Flow "needs no configuration" but does | Placeholders inherited from exports | `_setup_todos()` lists endpoint, api_key, callback_url in every reply |
 
 ---

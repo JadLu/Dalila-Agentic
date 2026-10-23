@@ -1,11 +1,16 @@
 """Phase 3: hierarchical supervisor graph.
 
     START -> supervisor -> converse -> END                  (talk / explain)
-                        -> planner -> matcher -> assembler -> linter
-                                         ^                      |
-                                         +---- repair loop -----+
-                                                                v
-                                                              reply -> END
+                        -> clarify -> END                   (questions; next turn resumes)
+                                   -> planner -> matcher -> assembler -> linter
+                                                    ^                      |
+                                                    +---- repair loop -----+
+                                                                           v
+                                                                         reply -> END
+
+The clarify gate scores the spec on a fixed checklist and only lets a build
+through once it is at least CLARIFY_THRESHOLD % sure (or the user waives the
+questions, or MAX_CLARIFY_ROUNDS rounds have been asked).
 
 Division of labour: the LLM agents decide *what* the flow should be, and
 deterministic Python decides *how* it is serialized. No agent ever writes
@@ -24,6 +29,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from pydantic import BaseModel, Field
 
+from app import config
 from app.config import get_llm
 from kb import components, langflow_docs
 from kb.archetypes import get_archetype, list_archetypes
@@ -32,6 +38,7 @@ from kb.linter import lint_ir
 from kb.tools import KB_TOOLS
 
 MAX_REPAIRS = 2
+MAX_CLARIFY_ROUNDS = 3
 MAX_TOOL_HOPS = 4
 
 
@@ -47,6 +54,15 @@ class FlowState(TypedDict, total=False):
     knowledge: list[dict] | None  # Langflow doc pages that informed this build
     language: str | None  # what the user writes in; every user-facing reply uses it
     base_ir: dict | None  # the flow being edited this turn (None for a fresh build)
+    # Clarify gate: the current design request starts at messages[dialog_start];
+    # brief is the consolidated spec the planner and matcher build from.
+    awaiting_answers: bool
+    clarify_round: int
+    dialog_start: int
+    brief: str | None
+    assumptions: list[str]
+    confidence: int | None
+    labels: dict | None  # reply headings already translated by the clarifier
     flow_json: dict | None
     lint: dict | None
     repairs: int
@@ -120,6 +136,107 @@ class FlowPlan(BaseModel):
         ),
     )
     stages: list[Stage]
+
+
+DimensionStatus = Literal["clear", "assumed", "missing"]
+
+
+class Dimension(BaseModel):
+    status: DimensionStatus
+    note: str = Field(description="One line: what is known, assumed or missing.")
+
+
+class Question(BaseModel):
+    question: str = Field(description="One concrete question, answerable in a line, in the reply language.")
+    suggested_default: str = Field(
+        description="The answer you would use if the user does not reply, in the reply language."
+    )
+
+
+class ReplyLabels(BaseModel):
+    """Headings for the build reply, written in the reply language. A model shown
+    an English heading copies it, so the reply gets these exact strings."""
+
+    assumptions: str = Field(description="The heading 'Assumptions' in the reply language.")
+    still_to_configure: str = Field(description="The heading 'Still to configure' in the reply language.")
+    docs_consulted: str = Field(description="The label 'Langflow docs consulted' in the reply language.")
+    endpoint: str = Field(description="'the URL the caller posts requests to', in the reply language.")
+    callback_url: str = Field(
+        description="'where the finished response is delivered (still the reference flow's address)', in the reply language.")
+    api_key: str = Field(description="'the model provider API key (empty)', in the reply language.")
+
+
+class SpecReview(BaseModel):
+    """How completely the user's request specifies the flow to build."""
+
+    purpose: Dimension = Field(description="What the flow is for, the business goal.")
+    input_trigger: Dimension = Field(
+        description="What comes in and how the flow starts (webhook call, chat message, file).")
+    processing_rules: Dimension = Field(
+        description="The business rules: categories, conditions, what to extract or decide, per-case behaviour.")
+    output: Dimension = Field(description="The output's shape and fields, and where it goes.")
+    external_systems: Dimension = Field(
+        description="Systems, data sources or lookups involved (CRM, documents, databases), or none.")
+    platform_fit: Dimension = Field(
+        description=(
+            "Whether everything asked is buildable with the listed components as one "
+            "linear chain. Conditions are fine (they live in a node's prompt); a need "
+            "no component covers (sending an email, writing to a database) is missing "
+            "until the user accepts a buildable alternative."
+        )
+    )
+    questions: list[Question] = Field(
+        default_factory=list,
+        description="At most 5, ranked by impact, only for what is missing or riskily assumed. Never re-ask an answered point.",
+    )
+    intro: str = Field(description="One short sentence, in the reply language, saying a few points need clarifying before building.")
+    default_label: str = Field(description="The words 'Suggested default' translated into the reply language.")
+    closing: str = Field(
+        description="One short sentence, in the reply language, saying they can answer only some questions or reply 'ok' to accept every suggested default.")
+    brief: str = Field(
+        description=(
+            "The complete, standalone specification of the flow to build: everything "
+            "the user asked, answered and accepted, plus their attached documents' "
+            "business rules copied verbatim (category names, conditions, output fields, "
+            "destinations). Write it in the language the specification is written in. "
+            "For an edit, state the change to make to the current flow."
+        )
+    )
+    assumptions: list[str] = Field(
+        default_factory=list,
+        description="Every point decided without the user saying so, one line each, in the reply language.",
+    )
+    user_waived: bool = Field(
+        description=(
+            "True when the user's latest message says to build now, go ahead, use the "
+            "defaults, or just 'ok'/'yes' to the suggested defaults, or declines to answer."
+        )
+    )
+    labels: ReplyLabels
+
+
+# Weights of each dimension in the confidence score: the rules and the output
+# decide whether the flow is the right one, so they count most.
+DIMENSION_WEIGHTS = {
+    "purpose": 1.0,
+    "input_trigger": 1.0,
+    "processing_rules": 2.0,
+    "output": 1.5,
+    "external_systems": 1.0,
+    "platform_fit": 1.5,
+}
+STATUS_SCORE = {"clear": 1.0, "assumed": 0.75, "missing": 0.0}
+
+
+def _confidence(review: SpecReview) -> int:
+    """Computed from the checklist, never self-reported: a model asked 'how sure
+    are you' answers 90 to everything."""
+    total = sum(DIMENSION_WEIGHTS.values())
+    got = sum(
+        weight * STATUS_SCORE[getattr(review, name).status]
+        for name, weight in DIMENSION_WEIGHTS.items()
+    )
+    return round(100 * got / total)
 
 
 class Param(BaseModel):
@@ -262,8 +379,10 @@ def _language_rule(state: FlowState) -> str:
         f"REPLY LANGUAGE: {lang}. Write the entire reply in exactly this language, "
         "in the same script the user typed in (an Arabic dialect typed in Latin "
         "letters is answered in Latin letters: never switch to Arabic script and "
-        "never to French or English). Component names, node ids and technical "
-        "identifiers stay as they are.\n\n"
+        "never to French or English). That includes every heading and label you "
+        "write: section titles given to you in English, such as 'Assumptions' or "
+        "'Still to configure', are translated too. Component names, node ids and "
+        "technical identifiers stay as they are.\n\n"
     )
 
 
@@ -272,6 +391,42 @@ def _last_user_text(state: FlowState) -> str:
         if isinstance(message, HumanMessage):
             return str(message.content)
     return ""
+
+
+def _dialog(state: FlowState, doc_chars: int = 10000) -> str:
+    """The current design request as a dialogue: every user turn since
+    dialog_start (with attached documents, capped) and Dalila's questions."""
+    messages = state.get("messages", [])[state.get("dialog_start", 0):]
+    out = []
+    for m in messages:
+        if isinstance(m, HumanMessage):
+            out.append(f"user: {str(m.content)[:doc_chars]}")
+        elif isinstance(m, AIMessage) and isinstance(m.content, str) and m.content and not m.tool_calls:
+            out.append(f"dalila: {m.content}")
+    return "\n\n".join(out)
+
+
+def _dialog_documents(state: FlowState, limit: int = 12000) -> str:
+    """Attached documents from the current design request, verbatim."""
+    docs = []
+    for m in state.get("messages", [])[state.get("dialog_start", 0):]:
+        if isinstance(m, HumanMessage):
+            text = str(m.content)
+            header = FILE_HEADER_RE.search(text)
+            if header:
+                docs.append(text[header.start():])
+    return "\n\n".join(docs)[:limit]
+
+
+def _request_text(state: FlowState) -> str:
+    """What the planner and matcher build from. After a round of questions the
+    last user message is only an answer ("billing and technical"), so the
+    clarifier's consolidated brief stands in for the request."""
+    brief = state.get("brief")
+    if not brief:
+        return _last_user_text(state)
+    docs = _dialog_documents(state)
+    return brief + (f"\n\nAttached documents:\n{docs}" if docs else "")
 
 
 def _transcript(state: FlowState, limit: int = 6) -> str:
@@ -349,33 +504,55 @@ the validator" or "do it again but ...".
 Route to 'converse' only for pure questions or conversation: how the platform
 or a component or a reference agent works, or an explanation of the current flow
 that asks for no change. If the user both asks something and requests a change,
-choose 'design'."""
+choose 'design'.
+
+When 'Pending questions' says Dalila is waiting for answers about a flow to
+build, the latest message is almost always those answers: route to 'design' —
+also for short replies ("ok", "yes", a single word), partial answers, "build it
+now", or a question about what Dalila asked. Route to 'converse' only if the
+user clearly drops the build or asks about something unrelated."""
+
+
+def _route_update(state: FlowState, route: str, language: str) -> dict:
+    """Clarify bookkeeping that follows the routing decision."""
+    update = {"route": route, "language": language}
+    if route != "design":
+        # The build was dropped; the next design request starts over.
+        update.update(awaiting_answers=False, clarify_round=0)
+    elif not state.get("awaiting_answers"):
+        # A fresh design request: the dialogue the clarifier judges starts here.
+        update.update(dialog_start=len(state.get("messages", [])) - 1, clarify_round=0, brief=None)
+    return update
 
 
 def supervisor(state: FlowState) -> dict:
     forced = state.get("forced_route")
     if forced in ("converse", "design"):
         # User overrode the mode selector — skip classification entirely.
-        return {"route": forced, "language": _detect_language(state)}
+        return _route_update(state, forced, _detect_language(state))
 
     router = get_llm("supervisor", temperature=0).with_structured_output(Route)
     digest = _flow_digest(state.get("ir"))
+    pending = (
+        "yes — Dalila asked clarifying questions about a flow to build and is waiting for the answers"
+        if state.get("awaiting_answers")
+        else "none"
+    )
     decision = router.invoke(
         [
             SystemMessage(content=SUPERVISOR_PROMPT),
             HumanMessage(
                 content=(
-                    f"Current flow: {digest or 'none built yet'}\n\n"
+                    f"Current flow: {digest or 'none built yet'}\n"
+                    f"Pending questions: {pending}\n\n"
                     f"{_language_context(state)}\n\n"
                     f"Conversation so far:\n{_transcript(state)}"
                 )
             ),
         ]
     )
-    return {
-        "route": decision.destination,
-        "language": decision.language or state.get("language") or "the user's own language",
-    }
+    language = decision.language or state.get("language") or "the user's own language"
+    return _route_update(state, decision.destination, language)
 
 
 CONVERSE_PROMPT = """You are Dalila, the assistant for the agentic AI
@@ -435,6 +612,96 @@ def converse(state: FlowState) -> dict:
             produced.append(observation)
 
     return {"messages": produced}
+
+
+CLARIFY_PROMPT = """You are Dalila's requirements analyst for the ABA Fusion
+platform. Before any flow is built you judge whether the user has specified it
+well enough to build the RIGHT flow, not just a valid one, and if not you ask.
+
+Rate each dimension:
+- clear: stated by the user, their attached documents, or an earlier answer.
+- assumed: not stated, but a safe standard choice exists that the user would
+  almost certainly accept (e.g. chat in / chat out for an assistant they talk
+  to). Record it in assumptions.
+- missing: needed to build the right flow and no safe default exists: the
+  categories or rules to apply, what to extract, which fields come out, which
+  system is involved, or a need no listed component can meet.
+
+Platform facts: a flow is one linear chain of the listed components. Branching
+is impossible as topology but fine as text inside one processing node's prompt,
+so "if billing do X, if technical do Y" is buildable. A need such as sending an
+email, writing to a database or calling a CRM is only buildable if a listed
+component does it; otherwise rate platform_fit missing and ask whether a
+buildable alternative is acceptable (e.g. the flow outputs the email text for
+another system to send) with that alternative as the suggested default.
+
+Edits: when a current flow is given and the request changes it, judge only the
+change. Everything the current flow already settles is clear.
+
+Questions: at most 5, only for missing or risky assumed points, most impactful
+first, each concrete and answerable in one line, each with the default you
+would use. Never ask again about something answered earlier in the dialogue.
+If the user answered 'ok', 'yes', 'go ahead', 'build it' or declined, set
+user_waived: their suggested defaults stand (rate those points assumed and
+list them as assumptions).
+
+The brief must stand on its own: the planner will see only the brief and the
+attached documents, not this dialogue."""
+
+
+def clarify(state: FlowState) -> dict:
+    """Ask until sure enough, then hand the planner a consolidated brief."""
+    if config.CLARIFY_THRESHOLD <= 0:
+        # Gate disabled (pipeline tests): build straight from the request.
+        return {"awaiting_answers": False, "clarify_round": 0, "brief": None,
+                "assumptions": [], "confidence": None, "labels": None}
+
+    digest = _flow_digest(state.get("ir"))
+    reviewer = get_llm("clarifier", temperature=0).with_structured_output(SpecReview)
+    review = reviewer.invoke(
+        [
+            SystemMessage(content=_language_rule(state) + CLARIFY_PROMPT),
+            HumanMessage(
+                content=(
+                    f"Reply language: {state.get('language') or 'the same as the user'}\n"
+                    f"Current flow: {digest or 'none: this is a new flow'}\n"
+                    f"Buildable component types: {', '.join(components.known_types())}\n"
+                    f"Questions already asked for this request: {state.get('clarify_round', 0)} round(s)\n\n"
+                    f"Dialogue for this request:\n{_dialog(state)}"
+                )
+            ),
+        ]
+    )
+    confidence = _confidence(review)
+    rounds = state.get("clarify_round", 0)
+    questions = review.questions[:5]
+    ready = (
+        confidence >= config.CLARIFY_THRESHOLD
+        or review.user_waived
+        or not questions
+        or rounds >= MAX_CLARIFY_ROUNDS
+    )
+    if ready:
+        return {
+            "awaiting_answers": False,
+            "clarify_round": 0,
+            "brief": review.brief,
+            "assumptions": review.assumptions,
+            "confidence": confidence,
+            "labels": review.labels.model_dump(),
+        }
+
+    lines = [review.intro, ""]
+    for i, q in enumerate(questions, 1):
+        lines.append(f"{i}. {q.question}")
+        lines.append(f"   → {review.default_label}: {q.suggested_default}")
+    lines += ["", review.closing]
+    return {
+        "messages": [AIMessage(content="\n".join(lines).strip())],
+        "awaiting_answers": True,
+        "clarify_round": rounds + 1,
+        "confidence": confidence,
+    }
 
 
 PLANNER_PROMPT = """You are the Workflow Planner for the ABA Fusion platform.
@@ -507,7 +774,7 @@ def _langflow_knowledge(state: FlowState) -> list[dict]:
     query first; if that call fails, the user's own words are the fallback."""
     if not langflow_docs.available():
         return []
-    raw = _last_user_text(state)
+    raw = _request_text(state)
     typed, _ = _split_attachments(raw)
     try:
         asker = get_llm("supervisor", temperature=0).with_structured_output(KnowledgeQuery)
@@ -560,7 +827,7 @@ def planner(state: FlowState) -> dict:
                     f"Available archetypes:\n{json.dumps(catalog, indent=1, ensure_ascii=False)}\n\n"
                     f"Buildable component types: {', '.join(components.known_types())}\n\n"
                     f"Conversation:\n{_transcript(state)}\n\n"
-                    f"Request: {_last_user_text(state)}"
+                    f"Request: {_request_text(state)}"
                 )
             ),
         ]
@@ -717,7 +984,7 @@ def matcher(state: FlowState) -> dict:
     ir = llm.invoke(
         [
             SystemMessage(content=MATCHER_PROMPT),
-            HumanMessage(content="\n\n".join(context) + f"\n\nRequest: {_last_user_text(state)}"),
+            HumanMessage(content="\n\n".join(context) + f"\n\nRequest: {_request_text(state)}"),
         ]
     )
     return {"ir": _ir_to_dict(ir), "repairs": state.get("repairs", 0)}
@@ -806,8 +1073,11 @@ SETUP_FIELDS = {
 }
 
 
-def _setup_todos(ir: dict) -> list[str]:
-    """What the user must fill in before this flow can run."""
+def _setup_todos(ir: dict, hints: dict | None = None) -> list[str]:
+    """What the user must fill in before this flow can run. `hints` holds the
+    explanations already translated into the reply language (keyed by field);
+    the English ones in SETUP_FIELDS are the fallback."""
+    hints = hints or {}
     todos = []
     for node in ir.get("nodes") or []:
         try:
@@ -819,7 +1089,7 @@ def _setup_todos(ir: dict) -> list[str]:
         params = node.get("params") or {}
         for field, why in SETUP_FIELDS.items():
             if field in fields and not str(params.get(field) or "").strip():
-                todos.append(f"{node.get('id')}.{field} — {why}")
+                todos.append(f"{node.get('id')}.{field} — {hints.get(field) or why}")
     return todos
 
 
@@ -865,17 +1135,39 @@ def reply(state: FlowState) -> dict:
         for f, v in (n.get("params") or {}).items()
         if f in PROMPT_FIELDS and str(v or "").strip()
     ]
-    todos = _setup_todos(ir)
+    todos = _setup_todos(ir, state.get("labels"))
     changes = _diff_ir(state.get("base_ir"), ir)
     status = (
         "validated cleanly"
         if lint.get("ok")
         else f"still failing validation after {state.get('repairs', 0)} repair attempt(s)"
     )
+    # Only when the clarifier actually scored the spec: an instruction to show a
+    # confidence line with no number behind it gets a made-up "100%".
+    labels = state.get("labels") or {}
+    extra = ""
+    if state.get("confidence") is not None:
+        # The label stays English in every reply language (product decision);
+        # only the rest of the reply follows the user's language.
+        extra += (
+            "\n\nOPEN the reply with exactly this bold line, copied character for "
+            f"character and NOT translated: **Confidence: {state['confidence']}%** — then continue."
+        )
+    if state.get("assumptions"):
+        heading = labels.get("assumptions")
+        extra += (
+            "\n\nAfter describing the flow, list the given Assumptions briefly, one line "
+            "each, and invite the user to correct any of them."
+            + (f" Use exactly this heading: '{heading}'." if heading else "")
+        )
+    if labels.get("docs_consulted") and state.get("knowledge"):
+        extra += f"\n\nFor the Langflow docs line use exactly this label: '{labels['docs_consulted']}'."
+    if labels.get("still_to_configure"):
+        extra += f"\n\nFor the Still to configure items use exactly this heading: '{labels['still_to_configure']}'."
     llm = get_llm("reply", temperature=0.3)
     message = llm.invoke(
         [
-            SystemMessage(content=_language_rule(state) + REPLY_PROMPT),
+            SystemMessage(content=_language_rule(state) + REPLY_PROMPT + extra),
             HumanMessage(
                 content=(
                     # Truncated: on an upload this is a whole document, and the
@@ -883,6 +1175,16 @@ def reply(state: FlowState) -> dict:
                     f"Reply language: {state.get('language') or 'the same as the user'}\n"
                     f"User's own words: {_split_attachments(_last_user_text(state))[0][:400]}\n"
                     f"Flow name: {ir.get('name')}\n"
+                    + (
+                        f"Confidence: {state['confidence']}%\n"
+                        if state.get("confidence") is not None
+                        else ""
+                    )
+                    + (
+                        "Assumptions:\n" + "\n".join(f"- {a}" for a in state.get("assumptions") or []) + "\n"
+                        if state.get("assumptions")
+                        else ""
+                    )
                     + (
                         "Changes vs previous version:\n"
                         + "\n".join(f"- {c}" for c in changes)
@@ -918,8 +1220,13 @@ def reply(state: FlowState) -> dict:
 # --------------------------------------------------------------------------- #
 # Routing
 # --------------------------------------------------------------------------- #
-def route_supervisor(state: FlowState) -> Literal["converse", "planner"]:
-    return "planner" if state.get("route") == "design" else "converse"
+def route_supervisor(state: FlowState) -> Literal["converse", "clarify"]:
+    return "clarify" if state.get("route") == "design" else "converse"
+
+
+def route_clarify(state: FlowState) -> str:
+    # Questions were sent: stop here, the user's answers start the next turn.
+    return END if state.get("awaiting_answers") else "planner"
 
 
 def route_linter(state: FlowState) -> Literal["matcher", "reply"]:
@@ -939,6 +1246,7 @@ def build_flow_graph(checkpointer=None):
     builder = StateGraph(FlowState)
     builder.add_node("supervisor", supervisor)
     builder.add_node("converse", converse)
+    builder.add_node("clarify", clarify)
     builder.add_node("planner", planner)
     builder.add_node("matcher", matcher)
     builder.add_node("assembler", assembler)
@@ -948,9 +1256,10 @@ def build_flow_graph(checkpointer=None):
 
     builder.add_edge(START, "supervisor")
     builder.add_conditional_edges(
-        "supervisor", route_supervisor, {"converse": "converse", "planner": "planner"}
+        "supervisor", route_supervisor, {"converse": "converse", "clarify": "clarify"}
     )
     builder.add_edge("converse", END)
+    builder.add_conditional_edges("clarify", route_clarify, {"planner": "planner", END: END})
     builder.add_edge("planner", "matcher")
     builder.add_edge("matcher", "assembler")
     builder.add_edge("assembler", "linter")

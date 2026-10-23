@@ -420,6 +420,7 @@
         addBubble("bot error", ev.message);
       } else if (ev.type === "done") {
         finished = true;
+        if (bubble) renderRich(bubble, bubble.textContent);
         if (!nodes.length) trace.remove();
         clearInterval(keepalive);
         port.disconnect();
@@ -463,6 +464,22 @@
   function addWelcome() {
     addBubble("bot", WELCOME);
     addNote("Ask a question, attach a spec, or describe a flow to build.");
+  }
+
+  // Bold is the only markup replies use (e.g. the confidence line). Built from
+  // text nodes and <b> elements, never innerHTML, so model output can't inject
+  // markup into the page.
+  function renderRich(el, text) {
+    el.textContent = "";
+    for (const part of text.split(/(\*\*[^*\n]+\*\*)/)) {
+      if (/^\*\*[^*\n]+\*\*$/.test(part)) {
+        const b = document.createElement("b");
+        b.textContent = part.slice(2, -2);
+        el.appendChild(b);
+      } else if (part) {
+        el.appendChild(document.createTextNode(part));
+      }
+    }
   }
 
   function addNote(text) {
@@ -639,7 +656,8 @@
         log.innerHTML = "";
         addBubble("bot", WELCOME);
         for (const m of res.messages) {
-          addBubble(m.role === "user" ? "user" : "bot", m.content);
+          const el = addBubble(m.role === "user" ? "user" : "bot", m.content);
+          if (m.role !== "user") renderRich(el, m.content);
         }
         addNote("Conversation restored.");
       } else if (res && !res.ok) {

@@ -3,6 +3,6 @@
 __pycache__/
 *.pyc
 .vector_store/
-data/
+/data/
 dist/
 .claude/
