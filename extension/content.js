@@ -559,25 +559,18 @@
     insert.onclick = async () => {
       insert.disabled = true;
       result.className = "result";
-      result.textContent = "Creating the flow on the platform…";
+      const openId = openFlowId();
+      result.textContent = openId ? "Adding the flow to this canvas…" : "Creating the flow on the platform…";
       try {
-        const created = await createFlow(flow);
-        const sent = nodes;
-        const saved = created?.data?.nodes?.length;
-        if (created?.data && saved !== sent) {
-          // Created, but the platform kept fewer nodes than we sent. Do not
-          // navigate to what would look like a blank canvas.
-          result.className = "result bad";
-          result.textContent = `The platform created "${created.name || flow.name}" but kept ${saved ?? 0} of ${sent} nodes. Use Copy JSON and import it from the platform instead.`;
-          return;
-        }
+        const saved = openId ? await addToOpenFlow(openId, flow) : await createFlow(flow);
         result.className = "result ok";
-        result.textContent = `Created "${created.name || flow.name}". Opening it…`;
-        // Open the new flow itself: reloading the current page would just show
-        // whichever flow is already on screen. The conversation is saved on the
-        // server, so restoreThread() brings the chat back on the new page.
+        result.textContent = openId
+          ? `Added ${nodes} nodes to this canvas. Reloading…`
+          : `Created "${saved.name || flow.name}". Opening it…`;
+        // The canvas only shows what the platform saved after a reload. With a
+        // flow open, the URL stays the same; the chat comes back via restoreThread().
         setTimeout(() => {
-          if (created.id) location.assign(`/flow/${created.id}`);
+          if (!openId && saved.id) location.assign(`/flow/${saved.id}`);
           else location.reload();
         }, 1000);
       } catch (err) {
@@ -593,7 +586,7 @@
   }
 
   // -------------------------------------------------------------- platform ---
-  async function createFlow(flow) {
+  async function platform(path, init = {}) {
     if (!alive()) throw new Error("the extension was reloaded — refresh this page first");
     const settings = {
       ...(await chrome.storage.sync.get({ platformApiBase: "" })),
@@ -602,26 +595,9 @@
     const base = (settings.platformApiBase || location.origin).replace(/\/$/, "");
     const headers = { "Content-Type": "application/json" };
     if (settings.apiKey) headers["x-api-key"] = settings.apiKey;
-    const folderId = detectFolderId();
+    const send = () => fetch(`${base}${path}`, { ...init, headers, credentials: "include" });
 
-    const attempt = (name) => {
-      const body = {
-        name,
-        description: flow.description || "",
-        data: flow.data,
-        endpoint_name: flow.endpoint_name ?? null,
-        is_component: false,
-      };
-      if (folderId) body.folder_id = folderId;
-      return fetch(`${base}/api/v1/flows/`, {
-        method: "POST",
-        headers,
-        credentials: "include",
-        body: JSON.stringify(body),
-      });
-    };
-
-    let res = await attempt(flow.name);
+    let res = await send();
     if (res.status === 401) {
       // The platform's access token is short-lived and its own client renews it
       // on a 401; a bare fetch has no such interceptor, so do the same here.
@@ -635,17 +611,20 @@
           "your platform session has expired — reload this page to sign in again, then retry (or set a Platform API key in the extension settings)"
         );
       }
-      res = await attempt(flow.name);
+      res = await send();
     }
-    if (res.status === 400 || res.status === 409) {
-      // Most often a name collision — retry once under a distinct name.
-      res = await attempt(`${flow.name} ${new Date().toTimeString().slice(0, 8)}`);
-    }
-    if (!res.ok) {
-      const detail = (await res.text()).slice(0, 200);
-      throw new Error(`${res.status} ${res.statusText} ${detail}`.trim());
-    }
-    return res.json();
+    return res;
+  }
+
+  async function failure(res) {
+    const detail = (await res.text()).slice(0, 200);
+    return new Error(`${res.status} ${res.statusText} ${detail}`.trim());
+  }
+
+  // The flow open on the canvas: /flow/<id> (optionally /flow/<id>/folder/<id>).
+  function openFlowId() {
+    const match = location.pathname.match(/\/flow\/([0-9a-f-]{36})/i);
+    return match ? match[1] : null;
   }
 
   function detectFolderId() {
@@ -653,6 +632,83 @@
       /\/(?:folder|folders|project|projects)\/([0-9a-f-]{36})/i
     );
     return match ? match[1] : null;
+  }
+
+  // Adds the built nodes and edges to the flow that is open, below what it
+  // already holds, and saves it on the platform. The open flow keeps its id,
+  // name, project and existing nodes.
+  async function addToOpenFlow(flowId, flow) {
+    const res = await platform(`/api/v1/flows/${flowId}`);
+    if (!res.ok) throw await failure(res);
+    const current = await res.json();
+    const data = current.data || {};
+    const oldNodes = data.nodes || [];
+    const oldEdges = data.edges || [];
+
+    const taken = new Set(oldNodes.map((n) => n.id));
+    const clash = (flow.data.nodes || []).find((n) => taken.has(n.id));
+    if (clash) throw new Error(`this canvas already has a node "${clash.id}"`);
+
+    // Shift the new nodes below the existing ones so nothing overlaps.
+    let dy = 0;
+    if (oldNodes.length) {
+      const bottom = Math.max(...oldNodes.map((n) => (n.position?.y || 0) + (n.measured?.height || n.height || 400)));
+      const top = Math.min(...flow.data.nodes.map((n) => n.position?.y || 0));
+      dy = bottom + 150 - top;
+    }
+    const added = flow.data.nodes.map((n) => ({
+      ...n,
+      position: { x: n.position?.x || 0, y: (n.position?.y || 0) + dy },
+    }));
+
+    const body = {
+      data: {
+        ...data,
+        nodes: [...oldNodes, ...added],
+        edges: [...oldEdges, ...(flow.data.edges || [])],
+        viewport: data.viewport || flow.data.viewport,
+      },
+    };
+    const saved = await platform(`/api/v1/flows/${flowId}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    });
+    if (!saved.ok) throw await failure(saved);
+    const result = await saved.json();
+    const kept = result?.data?.nodes?.length;
+    if (result?.data && kept !== oldNodes.length + added.length) {
+      throw new Error(`the platform saved ${kept ?? 0} of ${oldNodes.length + added.length} nodes`);
+    }
+    return result;
+  }
+
+  // No flow open (projects page): create a new flow in the current project.
+  async function createFlow(flow) {
+    const folderId = detectFolderId();
+    const attempt = (name) => {
+      const body = {
+        name,
+        description: flow.description || "",
+        data: flow.data,
+        endpoint_name: flow.endpoint_name ?? null,
+        is_component: false,
+      };
+      if (folderId) body.folder_id = folderId;
+      return platform("/api/v1/flows/", { method: "POST", body: JSON.stringify(body) });
+    };
+
+    let res = await attempt(flow.name);
+    if (res.status === 400 || res.status === 409) {
+      // Most often a name collision — retry once under a distinct name.
+      res = await attempt(`${flow.name} ${new Date().toTimeString().slice(0, 8)}`);
+    }
+    if (!res.ok) throw await failure(res);
+    const created = await res.json();
+    const kept = created?.data?.nodes?.length;
+    if (created?.data && kept !== flow.data.nodes.length) {
+      throw new Error(`the platform created "${created.name || flow.name}" but kept ${kept ?? 0} of ${flow.data.nodes.length} nodes`);
+    }
+    return created;
   }
 
   // ---------------------------------------------------------- persistence ---

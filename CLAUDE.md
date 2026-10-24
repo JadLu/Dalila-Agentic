@@ -131,7 +131,7 @@ Injects a floating widget into the ABA Fusion canvas page (`https://*.abafusion.
 - **Robot launcher** — a 72px robot fixed bottom-right that toggles the panel. It never moves; its head, visor and eyes turn toward the cursor (`lookTick` in `content.js`, layers in `panel.css`). Antenna pulses and eyes scan while a request runs; smile widens when the chat is open; tracking is off under `prefers-reduced-motion`
 - **Mode selector** — Auto / Simple Q&A / Build Flow
 - **File attachment** — `.txt`, `.md`, `.json`, `.pdf`, `.docx` up to 5MB each
-- **Insert to canvas** — calls `POST /api/v1/flows/` using your logged-in session
+- **Insert to canvas** — with a flow open (`/flow/<id>`), adds the built nodes and edges to *that* flow, below its existing nodes (`GET` + `PATCH /api/v1/flows/<id>`), then reloads the same page; with no flow open, creates a new flow (`POST /api/v1/flows/`) in the current project. Uses your logged-in session
 - **Settings** — server URL, platform API key (optional)
 
 ## How It Works: A User Journey
@@ -141,8 +141,8 @@ Injects a floating widget into the ABA Fusion canvas page (`https://*.abafusion.
 3. **Widget relays to background worker** (avoids HTTPS→HTTP mixed-content block)
 4. **FastAPI server** streams SSE: supervisor → planner/converse → assembler → linter → reply
 5. **Widget displays nodes traversed**, answer text, validation, and (if designed) the flow card
-6. **User clicks "Insert into canvas"** → extension creates the flow via platform API
-7. **User refreshes** → flow appears in the canvas
+6. **User clicks "Insert into canvas"** → extension saves the nodes into the open flow via the platform API
+7. **The page reloads on the same URL** → the nodes appear in the canvas next to what was there
 
 ## Key Constraints & Design Decisions
 
@@ -202,7 +202,7 @@ The last built IR stays in thread state, so a follow-up can change it instead of
 - **planner** — sees the current IR and sets `edits_existing`; it plans the complete updated flow, carrying existing stage instructions over verbatim. It also resets `lint` and `repairs` so a new turn never inherits the last one's failures, and pins the flow being edited as `base_ir`.
 - **matcher** — rule 12: start from `base_ir` (shown in `FlowIR`'s own shape, `_ir_as_schema`) and change only what was asked. Showing params as a dict made the model return a truncated IR.
 - **reply** — gets a computed diff (`_diff_ir`) and opens with what changed.
-- **card** — the assembler runs on every edit, so the "Insert into canvas" card appears. An edit is inserted as a *new* flow (the platform call is a create); it is not an in-place update.
+- **card** — the assembler runs on every edit, so the "Insert into canvas" card appears. Inserting an edit adds a second copy of the nodes to the open flow; delete the old ones on the canvas, or open an empty flow first.
 
 `scripts/test_edit.py` checks this against the live model: build, edit in auto mode, then a plain question.
 
