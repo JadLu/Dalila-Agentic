@@ -31,20 +31,35 @@ CLARIFY_THRESHOLD = int(os.getenv("CLARIFY_THRESHOLD", "90"))
 # value (even 0) is a 400 error, so the parameter must be left out entirely.
 FIXED_TEMPERATURE_PREFIXES = ("gpt-5", "gpt-6", "o1", "o3", "o4")
 
-# Comma-separated list of per-user access tokens. Empty disables auth, which is
-# what you want for a local run; set it on any shared deployment.
+# Comma-separated service tokens: who may use this server at all. A token shipped
+# inside the extension is not a secret, so it is a gate, not an identity; who
+# owns a conversation is the session (below). Empty opens the API (local only).
 ACCESS_TOKENS = {t.strip() for t in os.getenv("ACCESS_TOKENS", "").split(",") if t.strip()}
 
-# SQLite file holding every conversation thread. Point it at a mounted volume
-# in production (e.g. /data/checkpoints.db) or threads vanish on each deploy.
-# Railway exposes an attached volume's mount path itself, so a volume alone is
-# enough there; CHECKPOINT_DB still wins when set.
+# Conversation threads. Production: a Postgres database of its own (Railway),
+# never the marketplace's. Without it (local runs only) threads go to a SQLite
+# file; a Railway volume's mount path is used when one is attached.
+CHAT_DATABASE_URL = os.getenv("CHAT_DATABASE_URL", "").strip()
 _VOLUME = os.getenv("RAILWAY_VOLUME_MOUNT_PATH")
 CHECKPOINT_DB = os.getenv("CHECKPOINT_DB") or str(
     Path(_VOLUME) / "checkpoints.db" if _VOLUME else PROJECT_ROOT / "data" / "checkpoints.db"
 )
 ON_RAILWAY = bool(os.getenv("RAILWAY_ENVIRONMENT"))
-PERSISTENT_STORAGE = bool(os.getenv("CHECKPOINT_DB") or _VOLUME)
+PERSISTENT_STORAGE = bool(CHAT_DATABASE_URL or os.getenv("CHECKPOINT_DB") or _VOLUME)
+# Threads untouched for this many days are deleted (Postgres store).
+CHAT_RETENTION_DAYS = int(os.getenv("CHAT_RETENTION_DAYS", "30"))
+
+# Users have no account: a conversation belongs to an anonymous session secret
+# the server signs with this pepper (app/sessions.py). Required on Railway;
+# changing it invalidates every session, and with it access to old threads.
+# Generate with: python -c "import secrets; print(secrets.token_urlsafe(48))"
+SESSION_PEPPER = os.getenv("SESSION_PEPPER", "")
+
+# Abuse limits (every chat turn spends OpenAI credit). Per process.
+CHAT_PER_MINUTE = int(os.getenv("CHAT_PER_MINUTE", "20"))
+CHAT_PER_DAY = int(os.getenv("CHAT_PER_DAY", "400"))
+IP_PER_MINUTE = int(os.getenv("IP_PER_MINUTE", "60"))
+SESSIONS_PER_HOUR = int(os.getenv("SESSIONS_PER_HOUR", "20"))
 
 
 def require_api_key() -> str:

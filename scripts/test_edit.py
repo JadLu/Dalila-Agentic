@@ -11,6 +11,11 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import fixtures  # noqa: E402
+
+fixtures.require_marketplace()
 
 # These tests exercise the build pipeline itself; the clarify gate has its own
 # test (test_clarify.py), so it is switched off here.

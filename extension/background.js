@@ -8,10 +8,70 @@
 
 // Keep serverUrl in step with FIELDS in options.js: set both to the deployed
 // server's HTTPS URL before packaging the extension for users.
-const DEFAULTS = { serverUrl: "http://127.0.0.1:8000", accessToken: "" };
+const DEFAULTS = { serverUrl: "http://127.0.0.1:8000" };
+// Credentials live in storage.local only: storage.sync would copy them to the
+// user's browser account and every browser signed into it.
+const SECRETS = { accessToken: "", dalilaSession: "" };
 
 async function getSettings() {
-  return { ...DEFAULTS, ...(await chrome.storage.sync.get(DEFAULTS)) };
+  await moveSecretsOffSync();
+  return {
+    ...DEFAULTS,
+    ...(await chrome.storage.sync.get(DEFAULTS)),
+    ...(await chrome.storage.local.get(SECRETS)),
+  };
+}
+
+// Earlier versions kept the access token (and platform key) in storage.sync.
+async function moveSecretsOffSync() {
+  const old = await chrome.storage.sync.get({ accessToken: "", apiKey: "" });
+  const moved = Object.fromEntries(Object.entries(old).filter(([, v]) => v));
+  if (Object.keys(moved).length) await chrome.storage.local.set(moved);
+  await chrome.storage.sync.remove(["accessToken", "apiKey"]);
+}
+
+// Plain http only to this machine; anything else must be https, or the
+// conversation and the session secret would cross the network in clear text.
+function serverBase(settings) {
+  const url = new URL(settings.serverUrl);
+  const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) {
+    throw new Error("The server URL must start with https:// (http is only allowed for 127.0.0.1/localhost).");
+  }
+  return url.origin + url.pathname.replace(/\/$/, "");
+}
+
+// The anonymous session that owns this browser's conversations. Created once,
+// kept in storage.local, sent with every request. Clearing extension data
+// starts a new session (old conversations stay unreachable).
+async function sessionHeaders(settings, renew = false) {
+  let session = renew ? "" : settings.dalilaSession;
+  if (!session) {
+    const res = await fetch(`${serverBase(settings)}/api/session`, {
+      method: "POST",
+      headers: authHeaders(settings),
+    });
+    if (!res.ok) throw new Error(httpError(res));
+    session = (await res.json()).session;
+    await chrome.storage.local.set({ dalilaSession: session });
+    settings.dalilaSession = session;
+  }
+  return { ...authHeaders(settings), "X-Dalila-Session": session };
+}
+
+// fetch with the session; a session the server no longer accepts (pepper
+// rotated) is replaced once.
+async function sessionFetch(settings, path, init = {}) {
+  const go = async (renew) =>
+    fetch(`${serverBase(settings)}${path}`, {
+      ...init,
+      headers: { ...(init.headers || {}), ...(await sessionHeaders(settings, renew)) },
+    });
+  let res = await go(false);
+  if (res.status === 401 && (await res.clone().text()).includes("session_required")) {
+    res = await go(true);
+  }
+  return res;
 }
 
 chrome.action.onClicked.addListener(async (tab) => {
@@ -64,11 +124,12 @@ function httpError(res) {
   if (res.status === 401) {
     return "Access token missing or invalid. Paste the token you were given into the extension options.";
   }
+  if (res.status === 429) return "Too many requests: wait a minute and try again.";
+  if (res.status === 413) return "Attachment too large (5 MB per file, 10 files at most).";
   return `server returned ${res.status} ${res.statusText}`;
 }
 
 function startRequest(settings, msg, signal) {
-  const serverUrl = settings.serverUrl.replace(/\/$/, "");
   const { message, threadId, mode, files } = msg;
 
   if (files && files.length) {
@@ -79,17 +140,12 @@ function startRequest(settings, msg, signal) {
     for (const file of files) {
       form.append("files", base64ToBlob(file.b64, file.type), file.name);
     }
-    return fetch(`${serverUrl}/api/upload`, {
-      method: "POST",
-      headers: authHeaders(settings),
-      body: form,
-      signal,
-    });
+    return sessionFetch(settings, "/api/upload", { method: "POST", body: form, signal });
   }
 
-  return fetch(`${serverUrl}/api/chat`, {
+  return sessionFetch(settings, "/api/chat", {
     method: "POST",
-    headers: { "Content-Type": "application/json", ...authHeaders(settings) },
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ message, thread_id: threadId, mode }),
     signal,
   });
@@ -137,8 +193,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, respond) => {
     // reload (e.g. the refresh that follows "Insert into canvas").
     getSettings()
       .then(async (settings) => {
-        const url = `${settings.serverUrl.replace(/\/$/, "")}/api/history?thread_id=${encodeURIComponent(msg.threadId)}`;
-        const res = await fetch(url, { headers: authHeaders(settings) });
+        const res = await sessionFetch(settings, `/api/history?thread_id=${encodeURIComponent(msg.threadId)}`);
         if (!res.ok) throw new Error(httpError(res));
         return res.json();
       })
@@ -146,9 +201,19 @@ chrome.runtime.onMessage.addListener((msg, _sender, respond) => {
       .catch((err) => respond({ ok: false, error: describe(err) }));
     return true;
   }
+  if (msg.type === "forget") {
+    // "New conversation" erases the previous one on the server: the panel can
+    // never reopen it, so keeping it would only keep data around.
+    getSettings()
+      .then((settings) => sessionFetch(settings, `/api/history?thread_id=${encodeURIComponent(msg.threadId)}`,
+        { method: "DELETE" }))
+      .then((res) => respond({ ok: res.ok }))
+      .catch((err) => respond({ ok: false, error: describe(err) }));
+    return true;
+  }
   if (msg.type !== "health") return;
   getSettings()
-    .then(({ serverUrl }) => fetch(`${serverUrl.replace(/\/$/, "")}/api/health`))
+    .then((settings) => fetch(`${serverBase(settings)}/api/health`))
     .then((r) => r.json())
     .then((data) => respond({ ok: true, ...data }))
     .catch((err) => respond({ ok: false, error: describe(err) }));

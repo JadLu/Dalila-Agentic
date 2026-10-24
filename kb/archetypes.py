@@ -1,21 +1,17 @@
 """Tier 2: canonical flow templates harvested from the reference agents.
 
-These are the three reference agents. They show the platform's JSON format and
+These are the reference agents: trusted marketplace workflows tagged
+`dalila-reference` (kb/store.py). They show the platform's JSON format and
 answer questions about how those agents work; the planner never starts a new
 flow from them. One is attached to the matcher only when the user explicitly
 asks to rebuild or adapt that named agent.
 """
 
-import json
-from functools import lru_cache
-from pathlib import Path
-
-ARCHETYPES_PATH = Path(__file__).resolve().parent / "data" / "archetypes.json"
+from kb import store
 
 
-@lru_cache(maxsize=1)
 def _archetypes() -> dict:
-    return json.loads(ARCHETYPES_PATH.read_text(encoding="utf-8"))
+    return store.snapshot().archetypes
 
 
 def list_archetypes() -> list[dict]:

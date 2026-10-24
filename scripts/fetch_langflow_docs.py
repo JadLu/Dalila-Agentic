@@ -5,9 +5,11 @@
 The agents read this snapshot at runtime instead of fetching the website: it is
 fast, works offline, behaves the same on every deploy, and nothing a web page
 says can change at runtime. Re-run the script to refresh it. The pages come from
-docs.langflow.org (Langflow is MIT-licensed); only concepts, flows, agents, MCP
-and core components are kept. Third-party bundles, API reference, deployment
-and contribution pages are skipped: they do not help design a flow.
+docs.langflow.org (Langflow is MIT-licensed), pinned to the oldest archived
+release (the platform runs Langflow 1.7, whose docs are not archived): concepts,
+flows, agents, MCP, core components and the bundles, whose components are all
+buildable now (kb/data/platform_components.json). API reference, deployment and
+contribution pages are skipped: they do not help design a flow.
 """
 
 import json
@@ -26,11 +28,11 @@ USER_AGENT = "Dalila-KB-snapshot/1.0 (internal documentation snapshot)"
 DELAY = 0.4  # seconds between requests
 MAX_CHUNK = 1400
 
-# Page slugs are taken from the latest versioned sitemap, then fetched from the
-# unversioned URL, which always serves the current release.
-SITEMAP_VERSION = "1.11.0"
+# Slugs and pages both come from this archived release (slugs differ between
+# releases). The oldest one docs.langflow.org keeps, closest to Langflow 1.7.
+SITEMAP_VERSION = "1.9.0"
 SKIP_PREFIXES = (
-    "bundles-", "api-", "API-Reference", "contributing-", "deployment-",
+    "api-", "API-Reference", "contributing-", "deployment-",
     "integrations-", "release-notes", "enterprise-", "luna", "extensions-",
     "lfx-", "macos-support", "security", "jwt-authentication", "observability-",
     "logging", "traces", "policies", "mock-data", "configuration-cli",
@@ -167,7 +169,7 @@ def main() -> int:
     chunks: list[dict] = []
     kept = 0
     for slug in pages:
-        url = f"{BASE}/{slug}"
+        url = f"{BASE}/{SITEMAP_VERSION}/{slug}"
         html = get(url)
         time.sleep(DELAY)
         if html is None:
@@ -179,9 +181,7 @@ def main() -> int:
             print(f"  {slug}: {len(page_chunks)} chunks")
     snapshot = {
         "source": BASE,
-        "version": re.search(r'name="docsearch:version" content="([^"]+)"', get(BASE) or "") and re.search(
-            r'name="docsearch:version" content="([^"]+)"', get(BASE) or ""
-        ).group(1),
+        "version": SITEMAP_VERSION,
         "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "license": "Langflow documentation, MIT License (https://github.com/langflow-ai/langflow)",
         "chunks": chunks,

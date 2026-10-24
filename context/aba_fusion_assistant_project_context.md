@@ -21,7 +21,7 @@ Instead of a simple router or swarm, the agent relies on a **Hierarchical Superv
 ## 4. Knowledge Retrieval Strategy
 A monolithic Vector Database (RAG) is insufficient for strict JSON schema generation. The knowledge base is split into four tiers:
 1.  **Component Schema Registry (Exact-Match Dict):** Structured metadata for the 8 native families (`Input & Output`, `Data Sources`, `Models & Agents`, `LLM Operations`, `Files`, `Processing`, `Flow Control`, `Utilities`) and external bundles. Defines required inputs, output types (`Message`, `Data`, `LanguageModel`), and parameters.
-2.  **Flow Archetype Catalog (Templates):** Canonical JSON templates of common operational flows (e.g., Webhook -> Parser -> LLM -> Validator -> Callback) to be used as starting points instead of generating nodes from scratch.
+2.  **Flow Archetypes and Pattern Cards:** Real flow exports define the JSON format and supply components. Each is summarized as a pattern card (components, wiring, prompt style) that the planner reads as a pattern to adapt, never as a template: every flow is designed from scratch for its request. The three reference agents are rebuilt verbatim only when a user names one.
 3.  **Documentation RAG (Vector Search):** Semantic search reserved *only* for high-level platform concepts and guides (from `guide_plateforme_agentic_ai.md`).
 4.  **Deterministic Python Linter:** Hardcoded Python rules (using DFS/graph logic) to check for orphan nodes, infinite loops, and handle type mismatches before delivering the JSON.
 
@@ -42,6 +42,6 @@ We are building this iteratively in 4 distinct phases:
     *   Build the Chrome/Firefox extension to send queries and receive validated JSON flow configurations.
 
 ## 6. Key Learnings from Reference Files
-*   **Custom Node Pattern:** The reference agents (`Translator`, `Analyst`, `Secretary`) follow a specific asynchronous Webhook pattern: `Webhook (in)` -> `RequestParser` -> `LLM/Processing` -> `Validator` -> `ResponseEnvelope` -> `OrchestratorCallback`.
+*   **Custom Node Pattern:** The three reference agents (`Translator`, `Analyst`, `Secretary`) follow an asynchronous Webhook pattern: `Webhook (in)` -> `RequestParser` -> `LLM/Processing` -> `Validator` -> `ResponseEnvelope` -> `OrchestratorCallback`. It is one pattern among several, not the platform's shape: later exports use Agents with tools, Smart Routers, parallel branches joined by Prompt Templates, Run Flow sub-flows and retrieval (File -> SplitText -> Chroma).
 *   **Node Strictness:** Nodes have strict UUIDs, specific `base_classes` (`Data`, `Message`, `LanguageModel`), and `xy-edge__` formatted edge IDs that must be generated flawlessly for the canvas to render them.
 *   **LLM Shared Nodes:** Language Model nodes are often instantiated once and shared across multiple processing nodes using handle references (e.g., `LanguageModel-A1llm` connecting to multiple Extractors/Validators).

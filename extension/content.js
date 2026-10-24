@@ -274,6 +274,7 @@
   $("hide").onclick = () => setOpen(false);
   $("newThread").onclick = () => {
     if (busy || stale()) return;
+    chrome.runtime.sendMessage({ type: "forget", threadId }, () => void chrome.runtime.lastError);
     threadId = crypto.randomUUID();
     chrome.storage.local.set({ threadId });
     log.innerHTML = "";
@@ -594,7 +595,10 @@
   // -------------------------------------------------------------- platform ---
   async function createFlow(flow) {
     if (!alive()) throw new Error("the extension was reloaded — refresh this page first");
-    const settings = await chrome.storage.sync.get({ platformApiBase: "", apiKey: "" });
+    const settings = {
+      ...(await chrome.storage.sync.get({ platformApiBase: "" })),
+      ...(await chrome.storage.local.get({ apiKey: "" })),
+    };
     const base = (settings.platformApiBase || location.origin).replace(/\/$/, "");
     const headers = { "Content-Type": "application/json" };
     if (settings.apiKey) headers["x-api-key"] = settings.apiKey;

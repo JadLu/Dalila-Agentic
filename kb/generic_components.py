@@ -11,12 +11,18 @@ shape of the exports. Field templates are cloned from real harvested nodes
 (`_DONORS`) instead of re-typed, so the platform sees the same structure it
 already imports. Keep the embedded code small and standard-library only.
 
-Registered into kb/data/registry.json by scripts/build_generic_components.py
-(and by scripts/extract_schema.py, which regenerates the registry from context/).
+Their registry entries are frozen in kb/data/generic_components.json, so they
+never depend on which flows the marketplace currently publishes. Rebuild that
+file with scripts/build_generic_components.py after changing the code below.
 """
 
 import copy
 import hashlib
+import json
+from functools import lru_cache
+from pathlib import Path
+
+GENERIC_PATH = Path(__file__).resolve().parent / "data" / "generic_components.json"
 
 LLM_STEP_CODE = '''from lfx.custom.custom_component.component import Component
 from lfx.io import BoolInput, DataInput, HandleInput, IntInput, MessageTextInput, MultilineInput, Output
@@ -356,3 +362,32 @@ def generic_node_specs(registry: dict) -> dict[str, tuple[dict, dict]]:
         "LLMStep": (llm_step, {"height": 330, "width": 320}),
         "ResultEnvelope": (envelope, {"height": 242, "width": 320}),
     }
+
+
+def registry_entries(donors: dict) -> dict:
+    """Registry entries for the generic components, field templates cloned from
+    the harvested `donors` registry (it must hold the `_DONORS` types)."""
+    from kb.ingest import build_variant, variant_hash
+
+    out = {}
+    for ctype, (spec, measured) in generic_node_specs(donors).items():
+        vhash = variant_hash(spec)
+        node = {"data": {"type": ctype}, "measured": measured}
+        out[ctype] = {
+            "type": ctype,
+            "variants": {vhash: build_variant(spec, node, "generic", vhash)},
+            "default_variant": vhash,
+            "seen_in": ["generic"],
+            "generic": True,
+        }
+    return out
+
+
+@lru_cache(maxsize=1)
+def _frozen() -> str:
+    return GENERIC_PATH.read_text(encoding="utf-8")
+
+
+def frozen_entries() -> dict:
+    """The generic registry entries as last built (a fresh copy each call)."""
+    return json.loads(_frozen())
