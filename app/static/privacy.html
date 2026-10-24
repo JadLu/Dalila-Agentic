@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dalila Privacy Policy</title>
+<style>
+  :root { --ink: #1f1b2e; --muted: #5b5670; --accent: #7c3aed; --bg: #ffffff; --line: #e7e3f2; }
+  @media (prefers-color-scheme: dark) {
+    :root { --ink: #ece9f5; --muted: #a7a1bd; --accent: #a78bfa; --bg: #15121f; --line: #2c2740; }
+  }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 16px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 720px; margin: 0 auto; padding: 40px 16px 64px; }
+  h1 { font-size: 1.8rem; margin: 0 0 4px; }
+  h2 { font-size: 1.1rem; margin: 32px 0 8px; color: var(--accent); }
+  p, li { color: var(--ink); }
+  .meta { color: var(--muted); margin: 0 0 24px; }
+  ul { padding-left: 1.2rem; }
+  table { border-collapse: collapse; width: 100%; font-size: 0.95rem; }
+  th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Dalila Privacy Policy</h1>
+  <p class="meta">Applies to the Dalila browser extension and its assistant server. Last updated: {{UPDATED}}.</p>
+
+  <p>Dalila helps you design ABA Fusion flows from a chat. This page explains what it handles,
+  where it goes and how long it stays. Dalila has no user accounts and does not track you.</p>
+
+  <h2>What is processed</h2>
+  <table>
+    <tr><th>Data</th><th>Where it goes</th><th>How long</th></tr>
+    <tr><td>Messages you type and the text of files you attach</td>
+        <td>The Dalila server, and OpenAI to generate answers and flows</td>
+        <td>Kept with your conversation, see below</td></tr>
+    <tr><td>Flows Dalila builds for you</td>
+        <td>The Dalila server; inserted into ABA Fusion only when you click "Insert into canvas"</td>
+        <td>Kept with your conversation</td></tr>
+    <tr><td>An anonymous session key</td>
+        <td>Stored only in your browser (extension local storage), sent to the Dalila server to keep your conversations separate from everyone else's</td>
+        <td>Until you remove the extension or clear its data</td></tr>
+    <tr><td>The access token and optional platform API key you enter in the settings</td>
+        <td>Stored only in your browser (extension local storage), never synced to your browser account</td>
+        <td>Until you change them or remove the extension</td></tr>
+  </table>
+
+  <h2>Conversations</h2>
+  <ul>
+    <li>A conversation is linked only to the anonymous session key in your browser. Nobody else can open it.</li>
+    <li>Conversations untouched for {{RETENTION}} days are deleted automatically.</li>
+    <li>"New conversation" in the widget deletes the previous conversation from the server.</li>
+    <li>Clearing the extension's data or removing the extension makes your conversations unreachable; they are then deleted after {{RETENTION}} days.</li>
+  </ul>
+
+  <h2>Inserting a flow into ABA Fusion</h2>
+  <p>"Insert into canvas" sends the flow from your browser directly to the ABA Fusion page you are using,
+  with your existing ABA Fusion login. Dalila never sees your ABA Fusion password or session.</p>
+
+  <h2>OpenAI</h2>
+  <p>Your messages, attached text and the flow being designed are sent to OpenAI's API to produce answers.
+  OpenAI processes API data under its own terms and API data usage policy.</p>
+
+  <h2>What Dalila does not do</h2>
+  <ul>
+    <li>No analytics, advertising or tracking, and no reading of pages other than the ABA Fusion canvas.</li>
+    <li>No selling or sharing of your data, other than sending it to OpenAI as described above.</li>
+    <li>No remote code: the extension runs only the code it was installed with.</li>
+  </ul>
+
+  <h2>Security</h2>
+  <p>All traffic between the extension and the server is encrypted (HTTPS). Conversations are stored in a
+  database used only by Dalila, encrypted on disk by the hosting provider.</p>
+
+  {{CONTACT}}
+</main>
+</body>
+</html>

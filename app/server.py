@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from langchain_core.messages import HumanMessage
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from pydantic import BaseModel
@@ -303,6 +303,22 @@ def _sse(event: dict) -> str:
 @app.get("/")
 def index():
     return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/privacy")
+def privacy():
+    """The privacy policy the Chrome Web Store listing links to (no token needed)."""
+    from html import escape
+
+    contact = os.getenv("PRIVACY_CONTACT", "").strip()
+    page = (STATIC_DIR / "privacy.html").read_text(encoding="utf-8")
+    page = page.replace("{{RETENTION}}", str(CHAT_RETENTION_DAYS)).replace(
+        "{{UPDATED}}", os.getenv("PRIVACY_UPDATED", "October 24, 2026")
+    ).replace(
+        "{{CONTACT}}",
+        f"<h2>Contact</h2><p>Questions or deletion requests: {escape(contact)}</p>" if contact else "",
+    )
+    return HTMLResponse(page)
 
 
 @app.get("/api/health")

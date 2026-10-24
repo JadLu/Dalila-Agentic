@@ -74,7 +74,8 @@ stripped. Bump `version` in the manifest before every Store upload.
 1. Register at the Chrome Web Store Developer Dashboard (one-time fee, 2-step
    verification on the Google account).
 2. New item → upload `dist/dalila-extension.zip`.
-3. Listing: description, a 128x128 icon, at least one 1280x800 screenshot.
+3. Listing: copy the texts from `docs/chrome-web-store.md`; the 128x128 icon is
+   `extension/icons/icon128.png`; add at least one 1280x800 screenshot.
 4. Privacy tab: single purpose ("design ABA Fusion flows from chat and insert
    them into the canvas"); justify `storage` (settings, token, anonymous session,
    conversation id)
@@ -82,7 +83,8 @@ stripped. Bump `version` in the manifest before every Store upload.
    server for the assistant); declare that chat text and uploaded files are sent
    to your server and to OpenAI, kept there for at most `CHAT_RETENTION_DAYS` days
    and erased when the user starts a new conversation; no remote code; a privacy
-   policy URL.
+   policy URL: `https://<name>.up.railway.app/privacy` (served by the app; set
+   `PRIVACY_CONTACT` so it shows a contact address).
 5. Visibility: **Unlisted** (only people with the link can install). The server
    still rejects anyone without a token.
 6. Submit for review; it can take several days. Later updates re-run step 6 of
