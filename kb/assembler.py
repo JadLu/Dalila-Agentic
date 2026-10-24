@@ -15,7 +15,7 @@ import json
 import uuid
 from collections import defaultdict, deque
 
-from kb.components import get_template
+from kb.components import TOOLS_METADATA_FIELD, get_template, node_inputs, node_outputs
 
 QUOTE = "œ"  # the platform's stand-in for '"' inside handle strings
 
@@ -92,6 +92,11 @@ def assemble_flow(ir: dict) -> dict:
     ir_edges = ir.get("edges", [])
     node_ids = [n["id"] for n in ir_nodes]
     specs = {n["id"]: get_template(n["type"], n.get("variant")) for n in ir_nodes}
+    # Per instance: a Smart Router's outputs follow its own routes table, a
+    # Prompt Template's inputs follow the {variables} in its text.
+    outputs = {n["id"]: node_outputs(specs[n["id"]], n.get("params"), bool(n.get("tool_mode")))
+               for n in ir_nodes}
+    inputs = {n["id"]: node_inputs(specs[n["id"]], n.get("params")) for n in ir_nodes}
     ctypes = {n["id"]: n["type"] for n in ir_nodes}
     flow_id = ir.get("id") or str(uuid.uuid4())
 
@@ -114,9 +119,18 @@ def assemble_flow(ir: dict) -> dict:
         if isinstance(node_spec["template"].get("_frontend_node_flow_id"), dict):
             node_spec["template"]["_frontend_node_flow_id"]["value"] = flow_id
 
+        _, extra_fields, variables = inputs[node_id]
+        if extra_fields or variables:
+            node_spec["template"].update(copy.deepcopy(extra_fields))
+            node_spec["custom_fields"] = {"template": variables}
+
         for field, value in (ir_node.get("params") or {}).items():
             if field in node_spec["template"] and isinstance(node_spec["template"][field], dict):
                 node_spec["template"][field]["value"] = value
+        node_spec["outputs"] = copy.deepcopy(outputs[node_id][1])
+        if ir_node.get("tool_mode"):  # an Agent's tool (kb.components, Tool Mode)
+            node_spec["tool_mode"] = True
+            node_spec["template"].setdefault("tools_metadata", copy.deepcopy(TOOLS_METADATA_FIELD))
         if ir_node.get("display_name"):
             node_spec["display_name"] = ir_node["display_name"]
         if ir_node.get("last_updated"):
@@ -132,7 +146,7 @@ def assemble_flow(ir: dict) -> dict:
             "showNode": ir_node.get("show_node", True),
             "type": ctype,
         }
-        if len(spec["outputs"]) > 1:
+        if len(outputs[node_id][0]) > 1:
             chosen = ir_node.get("selected_output")
             if chosen is None and len(used_outputs[node_id]) == 1:
                 chosen = next(iter(used_outputs[node_id]))
@@ -154,26 +168,27 @@ def assemble_flow(ir: dict) -> dict:
     edges_json = []
     for edge in ir_edges:
         src, tgt = edge["source"], edge["target"]
-        src_spec, tgt_spec = specs[src], specs[tgt]
+        tgt_inputs = inputs[tgt][0]
+        src_outputs = outputs[src][0]
 
         output = next(
-            (o for o in src_spec["outputs"] if o["name"] == edge["source_output"]),
+            (o for o in src_outputs if o["name"] == edge["source_output"]),
             None,
         )
         if output is None:
             raise ValueError(
                 f"{ctypes[src]} has no output '{edge['source_output']}' "
-                f"(available: {[o['name'] for o in src_spec['outputs']]})"
+                f"(available: {[o['name'] for o in src_outputs]})"
             )
         target_field = edge["target_field"]
         tgt_input = next(
-            (i for i in tgt_spec["inputs"] if i["field_name"] == target_field),
+            (i for i in tgt_inputs if i["field_name"] == target_field),
             None,
         )
         if tgt_input is None:
             raise ValueError(
                 f"{ctypes[tgt]} has no input field '{target_field}' "
-                f"(available: {[i['field_name'] for i in tgt_spec['inputs']]})"
+                f"(available: {[i['field_name'] for i in tgt_inputs]})"
             )
 
         source_handle = _source_handle(src, ctypes[src], output["name"], output["types"])

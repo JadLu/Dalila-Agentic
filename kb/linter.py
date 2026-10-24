@@ -6,14 +6,16 @@ ever reaching the canvas. No LLM involved — every rule is mechanical.
 
 from collections import defaultdict
 
-from kb.components import get_template, known_types, resolve
+from kb.components import can_be_tool, get_template, is_router, known_types, node_inputs, node_outputs, resolve
 
 # Nodes that legitimately terminate a pipeline (no outgoing edge required).
-TERMINAL_HINTS = ("ChatOutput", "OrchestratorCallback")
+TERMINAL_HINTS = ("ChatOutput", "OrchestratorCallback", "TextOutput", "APIRequest")
 # Nodes that legitimately start a pipeline (no incoming edge required).
 # A shared LanguageModel is configured in place and feeds consumers, so it
 # never needs an inbound edge.
-SOURCE_HINTS = ("ChatInput", "Webhook", "LanguageModel")
+SOURCE_HINTS = ("ChatInput", "Webhook", "LanguageModel", "TextInput")
+# Output types that configure a consumer rather than carry request data.
+PROVIDER_TYPES = {"LanguageModel", "Embeddings", "Tool"}
 
 Severity = str  # "error" | "warning"
 
@@ -35,6 +37,8 @@ def lint_ir(ir: dict) -> dict:
     # --- node identity and resolvability -------------------------------------
     seen: dict[str, int] = defaultdict(int)
     specs: dict[str, dict] = {}
+    outputs: dict[str, list[dict]] = {}
+    inputs: dict[str, list[dict]] = {}
     for node in nodes:
         nid, ctype = node.get("id"), node.get("type")
         if not nid:
@@ -60,6 +64,13 @@ def lint_ir(ir: dict) -> dict:
             specs[nid] = get_template(entry["type"], node.get("variant"))
         except KeyError as exc:
             issues.append(_issue("error", "unknown_variant", str(exc), node=nid))
+            continue
+        if node.get("tool_mode") and not can_be_tool(specs[nid]):
+            issues.append(_issue(
+                "error", "tool_mode_unsupported",
+                f"'{nid}' ({ctype}) cannot run in tool mode: none of its inputs is a tool input.", node=nid))
+        outputs[nid] = node_outputs(specs[nid], node.get("params"), bool(node.get("tool_mode")))[0]
+        inputs[nid] = node_inputs(specs[nid], node.get("params"))[0]
 
     # --- edge endpoints, ports and type compatibility ------------------------
     fan_in: dict[tuple[str, str], int] = defaultdict(int)
@@ -85,25 +96,25 @@ def lint_ir(ir: dict) -> dict:
         has_in.add(tgt)
         fan_in[(tgt, field)] += 1
 
-        output = next((o for o in specs[src]["outputs"] if o["name"] == out_name), None)
+        output = next((o for o in outputs[src] if o["name"] == out_name), None)
         if output is None:
             issues.append(
                 _issue(
                     "error",
                     "unknown_output",
                     f"'{src}' has no output '{out_name}'. "
-                    f"Available: {[o['name'] for o in specs[src]['outputs']]}",
+                    f"Available: {[o['name'] for o in outputs[src]]}",
                     node=src,
                 )
             )
-        port = next((i for i in specs[tgt]["inputs"] if i["field_name"] == field), None)
+        port = next((i for i in inputs[tgt] if i["field_name"] == field), None)
         if port is None:
             issues.append(
                 _issue(
                     "error",
                     "unknown_input",
                     f"'{tgt}' has no input field '{field}'. "
-                    f"Available: {[i['field_name'] for i in specs[tgt]['inputs']]}",
+                    f"Available: {[i['field_name'] for i in inputs[tgt]]}",
                     node=tgt,
                 )
             )
@@ -121,7 +132,7 @@ def lint_ir(ir: dict) -> dict:
 
     for (tgt, field), count in fan_in.items():
         if count > 1 and tgt in specs:
-            port = next((i for i in specs[tgt]["inputs"] if i["field_name"] == field), None)
+            port = next((i for i in inputs[tgt] if i["field_name"] == field), None)
             if port and not port["is_list"]:
                 issues.append(
                     _issue(
@@ -132,41 +143,55 @@ def lint_ir(ir: dict) -> dict:
                     )
                 )
 
-    # --- branching ------------------------------------------------------------
-    # A shared LanguageModelComponent legitimately fans out to every processor's
-    # 'llm' input. Nothing else may: with no router or merge component, a second
-    # outgoing path can never be rejoined, so the matcher always ends up faking
-    # the join by abusing some unrelated field downstream.
+    # --- routing ----------------------------------------------------------------
+    # Branching is allowed: the platform runs Smart Routers and parallel fan-out
+    # (both appear in real exports). A router only routes when at least two of
+    # its route outputs lead somewhere; with one, it is an expensive pass-through.
     types_by_id = {n["id"]: (n.get("type") or "") for n in nodes if n.get("id")}
-    targets: dict[str, set[str]] = defaultdict(set)
-    for edge in edges:
-        if edge.get("source") in specs and edge.get("target") in specs:
-            targets[edge["source"]].add(edge["target"])
-    for src, outs in sorted(targets.items()):
-        if len(outs) > 1 and "LanguageModel" not in types_by_id.get(src, ""):
+    for nid, spec in specs.items():
+        if not is_router(spec):
+            continue
+        used = {
+            e.get("source_output") for e in edges
+            if e.get("source") == nid and e.get("target") in specs
+        }
+        routes = [o["name"] for o in outputs[nid]]
+        if len(used & set(routes)) < 2:
             issues.append(
                 _issue(
                     "error",
-                    "branch_not_supported",
-                    f"'{src}' feeds {len(outs)} nodes ({', '.join(sorted(outs))}). "
-                    "The canvas has no branch, router or merge component, so a flow "
-                    "must stay one linear chain. Keep a single downstream node and "
-                    "put the alternatives in its prompt.",
-                    node=src,
+                    "router_without_routes",
+                    f"Router '{nid}' has {len(used & set(routes))} connected route output(s) "
+                    f"of {routes}. Give it one route per case in its 'routes' param and "
+                    "connect each route output to the node that handles that case.",
+                    node=nid,
                 )
             )
 
-    # --- the shared model node is configured, never wired into ----------------
+    # --- a model node is either shared config or a step, never both ----------
+    # Wiring text into a model's input_value and taking its text_output is a
+    # normal processing step (the jour16 exports do it). Feeding other nodes its
+    # model_output at the same time makes one node both the shared model config
+    # and a step in the pipeline, which is how request data used to get lost.
+    gives_model = {
+        e.get("source") for e in edges
+        if e.get("source") in specs and e.get("target") in specs
+        and "LanguageModel" in {
+            t for o in outputs[e["source"]] if o["name"] == e.get("source_output")
+            for t in o["types"]
+        }
+    }
     for edge in edges:
         tgt = edge.get("target")
-        if tgt in specs and "LanguageModel" in types_by_id.get(tgt, ""):
+        if tgt in specs and tgt in gives_model:
             issues.append(
                 _issue(
                     "error",
                     "llm_input_wired",
-                    f"'{tgt}.{edge.get('target_field')}' receives an edge. A "
-                    "LanguageModelComponent only configures a model; request data "
-                    "must pass through a processor node's 'packet' + 'llm' pair.",
+                    f"'{tgt}.{edge.get('target_field')}' receives an edge, but '{tgt}' also "
+                    "supplies its model to other nodes. Use it either as shared model "
+                    "config (nothing wired in) or as a processing step (text in, "
+                    "text_output out); add a second model node for the other role.",
                     node=tgt,
                 )
             )
@@ -186,6 +211,22 @@ def lint_ir(ir: dict) -> dict:
             )
 
     # --- connectivity ---------------------------------------------------------
+    # Nodes that only hand configuration to others (a model, embeddings, an
+    # agent tool) or read everything from their own params (a File) are set up
+    # in place and need no incoming edge.
+    out_types: dict[str, set[str]] = defaultdict(set)
+    for edge in edges:
+        src = edge.get("source")
+        if src in specs and edge.get("target") in specs:
+            output = next((o for o in outputs[src] if o["name"] == edge.get("source_output")), None)
+            out_types[src] |= set(output["types"]) if output else {""}
+
+    def configured_in_place(nid: str) -> bool:
+        if out_types[nid] and out_types[nid] <= PROVIDER_TYPES:
+            return True
+        template = specs[nid]["raw_node"].get("template", {})
+        return all((template.get(p["field_name"]) or {}).get("advanced") for p in inputs[nid])
+
     for node in nodes:
         nid, ctype = node.get("id"), node.get("type") or ""
         if nid not in specs:
@@ -196,7 +237,8 @@ def lint_ir(ir: dict) -> dict:
                 _issue("error", "orphan_node", f"'{nid}' has no connections.", node=nid)
             )
             continue
-        if nid not in has_in and not any(h in ctype for h in SOURCE_HINTS):
+        if (nid not in has_in and not any(h in ctype for h in SOURCE_HINTS)
+                and not configured_in_place(nid)):
             issues.append(
                 _issue(
                     "warning",
@@ -221,9 +263,14 @@ def lint_ir(ir: dict) -> dict:
         if edge.get("target") in specs:
             connected_fields[edge["target"]].add(edge.get("target_field"))
     params_by_node = {n["id"]: (n.get("params") or {}) for n in nodes if n.get("id")}
+    tool_nodes = {n["id"] for n in nodes if n.get("tool_mode")}
     for nid, spec in specs.items():
-        for port in spec["inputs"]:
+        template = spec["raw_node"].get("template", {})
+        for port in inputs[nid]:
             if not port["required"]:
+                continue
+            # In tool mode the agent fills a tool input when it calls the tool.
+            if nid in tool_nodes and (template.get(port["field_name"]) or {}).get("tool_mode"):
                 continue
             if port["field_name"] in connected_fields[nid]:
                 continue

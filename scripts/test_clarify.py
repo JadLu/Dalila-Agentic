@@ -12,6 +12,11 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import fixtures  # noqa: E402
+
+fixtures.require_marketplace()
 
 from langchain_core.messages import AIMessage, HumanMessage  # noqa: E402
 
