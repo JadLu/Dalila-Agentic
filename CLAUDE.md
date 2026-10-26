@@ -2,7 +2,7 @@
 
 ## Overview
 
-**Dalila** is a hierarchical multi-agent system built with LangGraph that designs ABA Fusion flows from chat or specification files. Users describe flows in natural language; the system builds validated platform JSON that can be inserted directly into the canvas via a browser extension.
+**Dalila** is a hierarchical multi-agent system built with LangGraph that designs ABA Fusion flows from chat or specification files. Users describe flows in natural language; the system builds validated platform JSON that can be inserted directly into the canvas via a browser extension. It builds for **both** ABA Fusion canvases: **agentic flows** (Langflow, `stg-agentic.abafusion.ai/flow/`) and **automation workflows** (F-Automation, `stg-orch.abafusion.ai/automation/`); see "Two Platforms" below.
 
 ## Project Structure
 
@@ -37,11 +37,16 @@ LangGraph/
 │   ├── langflow_docs.py    # Search over the Langflow docs snapshot
 │   ├── linter.py           # 19 validation rules
 │   ├── assembler.py        # Deterministic IR → platform JSON
-│   ├── tools.py            # 8 LangChain tools bound to converse agent
+│   ├── tools.py            # LangChain tools bound to converse agent (agentic + automation)
+│   ├── automation.py       # Automation workflows: export format, harvest, node catalog, assembler, linter, cards
+│   ├── fai_guide.py        # The FAI Guide (35 automation nodes): parse, search, pitfalls
 │   └── data/
 │       ├── langflow_docs.json  # docs.langflow.org snapshot (72 pages, refreshed by script)
 │       ├── generic_components.json  # Frozen registry entries of LLMStep + ResultEnvelope
-│       └── platform_components.json # The Langflow 1.7 native catalog: 351 components (lfx 0.2.1 index)
+│       ├── platform_components.json # The Langflow 1.7 native catalog: 351 components (lfx 0.2.1 index)
+│       ├── fai_guide.md             # FAI Guide, the automation node reference (Fusion AI Academy)
+│       ├── automation_palette.json  # Every automation node name (1,436) and its palette group
+│       └── automation_nodes.json    # Frozen automation node shapes (ports, param keys, no credentials)
 │
 ├── scripts/
 │   ├── fixtures.py         # Tests' flow input: the live marketplace; exit 2 + reason when it cannot supply components
@@ -54,6 +59,10 @@ LangGraph/
 │   ├── test_store.py       # Trust split, redaction gate, refresh, key guard (on published exports)
 │   ├── test_catalog.py     # Offline: catalog assembles, palette relevance, scoped ports, tool mode
 │   ├── test_server.py      # Gate, sessions, isolation, deletion, retention, limits (SQLite or Postgres)
+│   ├── fetch_automation_palette.py  # Refresh kb/data/automation_palette.json from stg-orch
+│   ├── build_automation_nodes.py    # Rebuild kb/data/automation_nodes.json from exports on disk
+│   ├── test_automation.py  # Offline: detection, credential blanking, assembly, every automation lint rule
+│   ├── test_automation_live.py  # Live: platform routing + one automation build
 │   └── test_hierarchy.py   # End-to-end agent tests
 │
 └── context/                # Documentation only (flow exports live in the marketplace)
@@ -100,7 +109,7 @@ Each agent has its own model via `get_llm(agent, ...)`: supervisor, converse and
 
 ### LangGraph Hierarchy (`app/agents/hierarchy.py`)
 Eight nodes orchestrate the design pipeline:
-1. **supervisor** — Routes to converse or design based on the request (or forced mode)
+1. **supervisor** — Routes to converse or design based on the request (or forced mode), and picks the platform (agentic or automation)
 2. **converse** — Q&A with KB tools (lookup, archetypes, doc search)
 3. **planner** — Designs the stages from scratch for the request, informed by the closest pattern cards and Langflow docs (`base_archetype` only when a reference agent is named)
 4. **matcher** — Generates component IR (nodes + edges)
@@ -133,6 +142,30 @@ Injects a floating widget into the ABA Fusion canvas page (`https://*.abafusion.
 - **File attachment** — `.txt`, `.md`, `.json`, `.pdf`, `.docx` up to 5MB each
 - **Insert to canvas** — with a flow open (`/flow/<id>`), adds the built nodes and edges to *that* flow, below its existing nodes (`GET` + `PATCH /api/v1/flows/<id>`), then reloads the same page; with no flow open, creates a new flow (`POST /api/v1/flows/`) in the current project. Uses your logged-in session
 - **Settings** — server URL, platform API key (optional)
+
+## Two Platforms: Agentic and Automation
+
+ABA Fusion has two canvases, with different formats, nodes and APIs. One graph serves both: `FlowState.platform` says which one a turn builds for, and planner, matcher, assembler, linter and reply branch on it (`automation_*` functions in `hierarchy.py`, `kb/automation.py`).
+
+| | Agentic | Automation |
+|---|---|---|
+| Canvas | `stg-agentic.abafusion.ai/flow/<id>` | `stg-orch.abafusion.ai/automation/<id>` |
+| Product | Langflow 1.7 | F-Automation (Fusion AI) |
+| Export | `{name, data: {nodes, edges}}`, embedded Python | `[{name, variables, secrets, nodes, connections}]`, no code: a node is `data.name` + `parameters` |
+| Catalog | registry + Langflow catalog | FAI Guide (35 documented), automation flows' node shapes, palette (1,436 names) |
+| Knowledge | Langflow docs snapshot | `kb/data/fai_guide.md` |
+| Insert | `/api/v1/flows` | `/graphs` (under `VITE_AUTOMATION_API_URL` from the page's `/config.js`), session cookie |
+
+- **Which platform**: the extension sends the canvas it runs on (`pagePlatform()` → `platform` on `/api/chat` and `/api/upload` → `platform_hint`). The supervisor's `Route.platform` (or `_detect_context` in forced modes) follows `PLATFORM_RULES`: a platform the user names; the platform of the flow being edited; the open canvas, unless the request needs what only the other has (a schedule, an event trigger, or writes to Sheets/Postgres/Slack means automation; a chat assistant or RAG over documents means agentic); with no canvas, whichever fits. `_current_ir()` never lets a turn edit a flow of the other platform.
+- **Automation export format**: nodes are addressed by **label**: `{"$expr": "output", "node": <label>, "outputId": <port>, "path": <field>}` in params, `input` / `outputs?.['<label>']?.success` in Function code and If-Else conditions. So the IR's node id *is* the label (unique). Ports: `input → success/error`; `if-else → true/false`; `merge` takes `input1/input2`; `loop` takes `input/next`, gives `loop/done` (the body's last node goes back into `next`); `log` and `respond-to-webhook` end a branch. An edge into an Agent's `llm`/`tool`/`memory` handle is an `agentConnection` (an `*-llm` node's `llm` → agent `llm`), everything else `directed`. The assembler makes stable 24-char ids and a left-to-right layout.
+- **Node shapes** (`automation.spec`): harvested from trusted automation flows over a frozen baseline (`kb/data/automation_nodes.json`, built by `scripts/build_automation_nodes.py`), then the FAI Guide's category, then the palette group. Palette-only nodes are buildable but flagged `undocumented_node`; their params are listed as still to configure.
+- **Credentials**: the exports carry live keys, OAuth tokens and database passwords in plain text. `blank_secrets` empties every `SECRET_KEY` param (and an `auth` block's value) at harvest; author targets (`TARGET_KEY`: sheet ids, hosts, channels) and typed content are never offered as defaults. The linter rejects `inline_secret`; `setup_todos` lists what the user fills in.
+- **Planner** follows the FAI architect brief: examples first (`reference_example`, a trusted *lint-clean* published workflow, whose IR the matcher adapts; a flow with lint errors teaches through its card only), every workflow starts with a trigger, the right node per job, Agent always with an LLM node, webhook + Respond to Webhook when the caller expects an answer, stage instructions carry the rules. The clarifier uses `AUTOMATION_FACTS` and asks at most 3 questions.
+- **Linter** (`automation.lint`): `no_trigger`, `unknown_node_type`, `duplicate_label`, `unknown_output`/`unknown_input`, `orphan_node`, `agent_without_llm`, `agent_without_prompt`, `llm_as_step`, `llm_not_connected`, `function_without_code`, `missing_condition`, `terminal_output`, `loop_without_next`, `respond_without_webhook`, `deferred_without_respond`, `inline_secret`, `expr_unknown_node`/`expr_unknown_output`; warnings `branch_unwired`, `code_unknown_node`, `switch_rules`, `tool_unverified`, `undocumented_node`. The business-logic gate reads `systemPrompt`, `code`, `condition`.
+- **Reply** (`automation_reply`): goal and where each rule lives, the reference example used, the arrow diagram (`_diagram`), prerequisites and still to configure, a testing checklist, and the guide's Watch out items for the nodes used.
+- **Widget**: the flow card says which platform it is for and only inserts on that canvas. On the automation canvas, Insert adds the nodes to the open workflow (`GET` + `PATCH /graphs/<id>`, below its nodes; clashing labels are renamed and every reference follows, `relabel()`), or creates one (`POST /graphs`) from the workflow list. Copy/Download give the platform's own export (a list of one graph).
+- **Not verified live**: inserting through `/graphs` (calls copied from the editor's bundle), and how the canvas renders palette-only nodes it has no example of. Insert one generated workflow and run it once after a change.
+- The palette is refreshed with `scripts/fetch_automation_palette.py`. Agent tools (`tool` handle) are wired as the editor does but no published workflow shows them yet (`tool_unverified`).
 
 ## How It Works: A User Journey
 
@@ -233,6 +266,8 @@ The flows Dalila learns from are the marketplace's published workflows (Supabase
 - **Snapshot**: harvested with `kb/ingest.py` into registry + cards + archetypes, cached in memory. Every `FLOW_REFRESH_SECONDS` (60) a light query (slugs, `updated_at`, owners' trust) decides whether to harvest again, so publishing, editing, unpublishing or verifying a creator takes effect without a deploy. A failed refresh keeps the last snapshot; no snapshot at all raises `StoreUnavailable` (Railway refuses to start).
 - **Generic components** are frozen in `kb/data/generic_components.json` (their field templates were cloned from ProcessExtractor/ResponseEnvelope/ChatInput), so they never depend on what is published. A thread's pinned variant survives a re-key: `get_template` falls back to the same code hash.
 - **Tests** read the same published flows (`scripts/fixtures.py`). Results follow what is published; a test that needs components exits 2 with the reason when none are usable yet.
+- **Platform per row**: `workflows.flow_type` is read but the platform comes from the JSON shape (`automation.is_automation_export`); a mismatch is reported in `/api/flows/status` (`notes`). Automation rows give cards (all) and node shapes + reference IRs (trusted only), into `Snapshot.automation_specs` / `automation_irs`. Cards carry `platform`; `patterns.search(platform=…)` never mixes them.
+- **Anon grants**: the store needs `SELECT` on `workflows` and `profiles` granted to `anon` (RLS then limits rows). Without it every read is `401 permission denied` and the store is `StoreUnavailable`.
 
 ### Language Preservation
 The system reads French component names and guide content, but **always answers in the user's language**. The language is detected once per turn from the user's *own typed words* (never attachments) and stored in state as `language`: the supervisor returns it with the route (`Route.language`), or `_detect_language` does when the mode selector forces a route. Converse and reply both get an explicit `REPLY LANGUAGE` line (`_language_rule`), so a model never has to guess from French context. The detector names dialect and script (e.g. "Moroccan Arabic (Darija) written in Latin letters") and the reply mirrors that script. Language-neutral messages ("ok") keep the previous language. `_split_attachments` strips uploaded documents from the transcript and the language input.
@@ -298,6 +333,13 @@ python scripts/test_catalog.py
 # Generic components: lint + assemble + run their embedded code
 python scripts/test_generic.py
 
+# Automation workflows, offline (add AUTOMATION_EXAMPLES_DIR=<folder of exports>
+# to also rebuild real exports and check none of their credentials survives)
+python scripts/test_automation.py
+
+# Automation, live models: platform routing + one webhook/agent/if-else build
+python scripts/test_automation_live.py
+
 # End-to-end hierarchy tests
 python scripts/test_hierarchy.py
 ```
@@ -328,9 +370,13 @@ python scripts/test_hierarchy.py
 | Published flow not used for components | Owner not verified, or fields replaced by `[REDACTED]` | `GET /api/flows/status` names the reason |
 | Builder fails with `StoreUnavailable` | Marketplace unreachable at first load, or `SUPABASE_*` unset / not an anon key | Check `.env`, then `/api/health` (`flows`) |
 | Old conversations gone after deploy | Owners are sessions now (not token hashes), or `SESSION_PEPPER` changed | Expected; history is per session secret |
+| Every store read `401 permission denied for table workflows` | `anon` lost `SELECT` on `workflows`/`profiles` | Re-grant it on the marketplace (RLS still filters rows); never switch to a service key |
+| Automation workflow built as agentic (or the reverse) | Request fits the other canvas, or no canvas open | Say "automation workflow" / "agentic flow", or ask from the right canvas |
+| "Insert" disabled on the flow card | Card built for the other platform | Open that canvas (or Download JSON and import it there) |
+| Automation flow listed under `notes` in `/api/flows/status` | `flow_type` disagrees with the JSON | Fix `flow_type`; Dalila already uses the JSON's platform |
 
 ---
 
-**Last updated:** October 24, 2026  
+**Last updated:** October 26, 2026  
 **Version:** 0.1.0 (Phase 3: Hierarchy + Phase 4: Extension)  
 **Author:** Claude Haiku 4.5

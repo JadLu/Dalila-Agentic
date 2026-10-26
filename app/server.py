@@ -64,6 +64,10 @@ MODE_TO_ROUTE = {"simple": "converse", "full": "design"}
 
 THREAD_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
+# The canvas the widget runs on, as the extension reports it: the supervisor
+# builds for that platform unless the request clearly belongs to the other one.
+PLATFORMS = {"agentic", "automation"}
+
 # Matches the per-file header that /api/upload prepends to each attachment.
 FILE_HEADER_RE = re.compile(r"^### File: (.+)$", re.MULTILINE)
 
@@ -294,6 +298,7 @@ class ChatRequest(BaseModel):
     message: str
     thread_id: str = "default"
     mode: str = "auto"  # "auto" | "simple" | "full"
+    platform: str | None = None  # "agentic" | "automation": the canvas the widget is on
 
 
 def _sse(event: dict) -> str:
@@ -350,12 +355,14 @@ def new_session(request: Request, _gate: None = Depends(require_access)):
     return {"session": sessions.issue()}
 
 
-async def _run_stream(graph, config: dict, content: str, forced_route: str | None = None):
+async def _run_stream(graph, config: dict, content: str, forced_route: str | None = None,
+                      platform: str | None = None):
     seen_node = None
     ran_nodes = set()
     try:
         async for mode, chunk in graph.astream(
-            {"messages": [HumanMessage(content=content)], "forced_route": forced_route},
+            {"messages": [HumanMessage(content=content)], "forced_route": forced_route,
+             "platform_hint": platform if platform in PLATFORMS else None},
             config=config,
             stream_mode=["updates", "messages"],
         ):
@@ -398,7 +405,8 @@ async def _run_stream(graph, config: dict, content: str, forced_route: str | Non
                     }
                 )
             if values.get("flow_json"):
-                yield _sse({"type": "flow_json", "payload": values["flow_json"]})
+                built_for = (values.get("ir") or {}).get("platform") or "agentic"
+                yield _sse({"type": "flow_json", "platform": built_for, "payload": values["flow_json"]})
     except Exception as exc:  # surface errors in the UI instead of a dead stream
         yield _sse({"type": "error", "message": f"{type(exc).__name__}: {exc}"})
     await _prune(_state["checkpointer"], config["configurable"]["thread_id"])
@@ -406,10 +414,10 @@ async def _run_stream(graph, config: dict, content: str, forced_route: str | Non
 
 
 def _stream_response(
-    graph, config: dict, content: str, forced_route: str | None = None
+    graph, config: dict, content: str, forced_route: str | None = None, platform: str | None = None
 ) -> StreamingResponse:
     return StreamingResponse(
-        _run_stream(graph, config, content, forced_route),
+        _run_stream(graph, config, content, forced_route, platform),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -472,7 +480,7 @@ async def delete_session(user: str = Depends(current_user)):
 async def chat(req: ChatRequest, user: str = Depends(turn_user)):
     graph = get_graph()
     config = thread_config(user, req.thread_id)
-    return _stream_response(graph, config, req.message, MODE_TO_ROUTE.get(req.mode))
+    return _stream_response(graph, config, req.message, MODE_TO_ROUTE.get(req.mode), req.platform)
 
 
 @app.post("/api/upload")
@@ -480,6 +488,7 @@ async def upload(
     thread_id: str = Form("default"),
     message: str = Form(""),
     mode: str = Form("auto"),
+    platform: str = Form(""),
     files: list[UploadFile] = File(...),
     user: str = Depends(turn_user),
 ):
@@ -509,4 +518,4 @@ async def upload(
 
     graph = get_graph()
     config = thread_config(user, thread_id)
-    return _stream_response(graph, config, content, MODE_TO_ROUTE.get(mode))
+    return _stream_response(graph, config, content, MODE_TO_ROUTE.get(mode), platform or None)

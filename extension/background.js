@@ -130,13 +130,14 @@ function httpError(res) {
 }
 
 function startRequest(settings, msg, signal) {
-  const { message, threadId, mode, files } = msg;
+  const { message, threadId, mode, files, platform } = msg;
 
   if (files && files.length) {
     const form = new FormData();
     form.append("thread_id", threadId);
     form.append("message", message);
     form.append("mode", mode);
+    form.append("platform", platform || "");
     for (const file of files) {
       form.append("files", base64ToBlob(file.b64, file.type), file.name);
     }
@@ -146,7 +147,7 @@ function startRequest(settings, msg, signal) {
   return sessionFetch(settings, "/api/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ message, thread_id: threadId, mode }),
+    body: JSON.stringify({ message, thread_id: threadId, mode, platform: platform || null }),
     signal,
   });
 }

@@ -18,6 +18,12 @@ exports used to be, into one snapshot:
   rebuilt, so it contributes a card but no components.
 - **archetypes**: trusted flows tagged `dalila-reference` (the reference agents).
 
+Two platforms publish here (`workflows.flow_type`): agentic flows (Langflow
+exports) and automation workflows (F-Automation exports, kb/automation.py). A
+row's platform is read from its JSON, not from flow_type, which authors set by
+hand; a mismatch is reported in the status. Automation rows give cards too, and
+trusted ones give node shapes and reference IRs (credentials blanked).
+
 The snapshot is cached in memory. Every `FLOW_REFRESH_SECONDS` a cheap query
 (slugs, timestamps, owners' trust) decides whether to harvest again, so a newly
 published or edited workflow is picked up without a restart. If the database is
@@ -38,7 +44,7 @@ from pathlib import Path
 
 import httpx
 
-from kb import ingest
+from kb import automation, ingest
 
 log = logging.getLogger(__name__)
 
@@ -46,7 +52,7 @@ PLATFORM_PATH = Path(__file__).resolve().parent / "data" / "platform_components.
 REFERENCE_TAG = "dalila-reference"
 REDACTED = "[REDACTED]"
 TRUSTED_ROLES = {"admin"}
-FLOW_COLUMNS = "slug,title,description,category,tags,version,updated_at,owner_id"
+FLOW_COLUMNS = "slug,title,description,category,tags,version,updated_at,owner_id,flow_type"
 
 
 class StoreUnavailable(RuntimeError):
@@ -59,8 +65,10 @@ class Snapshot:
     cards: list[dict]
     archetypes: dict
     irs: dict = field(default_factory=dict)  # slug -> IR of each flow that supplied components
-    flows: list[dict] = field(default_factory=list)  # per flow: slug, title, trusted, used_for, skipped
+    flows: list[dict] = field(default_factory=list)  # per flow: slug, title, platform, trusted, used_for, skipped
     stamp: tuple = ()
+    automation_specs: dict = field(default_factory=dict)  # node name -> shape seen in trusted automation flows
+    automation_irs: dict = field(default_factory=dict)  # slug -> IR of each trusted automation flow
 
 
 def _setting(name: str) -> str:
@@ -165,21 +173,64 @@ def _with_extras(registry: dict) -> dict:
     return registry
 
 
+def _declared(row: dict) -> str:
+    """The platform the author picked (flow_type), normalised, or ''."""
+    value = str(row.get("flow_type") or "").strip().lower()
+    if value.startswith("autom"):
+        return "automation"
+    if value.startswith("agent"):
+        return "agentic"
+    return ""
+
+
+def _automation_parts(rows: list[tuple[dict, dict]]) -> tuple[dict, dict, list[dict]]:
+    """(node specs, IRs, cards) from the automation rows."""
+    from kb.patterns import plain
+
+    trusted = [(r, i) for r, i in rows if r.get("trusted")]
+    specs, irs = automation.harvest([(r["slug"], r["json_schema"]) for r, _ in trusted])
+    cards = []
+    for row, info in rows:
+        info["used_for"] = "card+nodes" if row.get("trusted") else "card"
+        try:
+            ir = irs.get(row["slug"]) or automation.flow_ir(row["json_schema"], row["slug"])
+            card = automation.build_card(ir, bool(row.get("trusted")), specs)
+        except Exception as exc:  # one odd export must not hide the others
+            log.warning("automation flow %s: cannot build a card: %s", row["slug"], exc)
+            info["skipped"] = f"card failed: {type(exc).__name__}"
+            continue
+        if row.get("title"):
+            card["name"] = plain(str(row["title"]))[:120]
+        if row.get("description"):
+            card["description"] = plain(str(row["description"]))[:600]
+        cards.append(card)
+    return specs, irs, cards
+
+
 def build(rows: list[dict], stamp: tuple = ()) -> Snapshot:
     """A snapshot from workflow rows ({slug, title, description, tags,
-    json_schema, trusted})."""
+    json_schema, trusted, flow_type})."""
     from kb.patterns import build_card, plain
 
-    usable, report = [], []
+    usable, automated, report = [], [], []
     for row in rows:
         info = {"slug": row["slug"], "title": row.get("title"), "trusted": bool(row.get("trusted"))}
         report.append(info)
-        try:
-            ingest.flow_data(row["json_schema"])
-        except (ValueError, TypeError, AttributeError) as exc:
-            info["skipped"] = f"not an ABA Fusion export ({exc})"
-            continue
-        usable.append((row, info))
+        declared = _declared(row)
+        if automation.is_automation_export(row["json_schema"]):
+            info["platform"] = "automation"
+            automated.append((row, info))
+        else:
+            try:
+                ingest.flow_data(row["json_schema"])
+            except (ValueError, TypeError, AttributeError) as exc:
+                info["skipped"] = f"not an ABA Fusion export ({exc})"
+                continue
+            info["platform"] = "agentic"
+            usable.append((row, info))
+        if declared and declared != info["platform"]:
+            info["note"] = (f"flow_type is '{row.get('flow_type')}' but the JSON is an {info['platform']} "
+                            f"export: used as {info['platform']}")
 
     components = []
     for row, info in usable:
@@ -215,8 +266,9 @@ def build(rows: list[dict], stamp: tuple = ()) -> Snapshot:
     archetypes = {
         r["slug"]: irs[r["slug"]] for r in components if REFERENCE_TAG in (r.get("tags") or [])
     }
-    return Snapshot(registry=registry, cards=cards, archetypes=archetypes, irs=irs,
-                    flows=report, stamp=stamp)
+    auto_specs, auto_irs, auto_cards = _automation_parts(automated)
+    return Snapshot(registry=registry, cards=cards + auto_cards, archetypes=archetypes, irs=irs,
+                    flows=report, stamp=stamp, automation_specs=auto_specs, automation_irs=auto_irs)
 
 
 _lock = threading.Lock()
@@ -266,5 +318,9 @@ def summary(snap: Snapshot | None = None) -> dict:
         "cards": len(snap.cards),
         "component_types": len(snap.registry),
         "archetypes": len(snap.archetypes),
+        "agentic_flows": sum(f.get("platform") == "agentic" for f in snap.flows),
+        "automation_flows": sum(f.get("platform") == "automation" for f in snap.flows),
+        "automation_node_types": len(snap.automation_specs),
         "skipped": [f"{f['slug']}: {f['skipped']}" for f in snap.flows if f.get("skipped")],
+        "notes": [f"{f['slug']}: {f['note']}" for f in snap.flows if f.get("note")],
     }

@@ -147,20 +147,23 @@ def card_text(card: dict) -> str:
     if card.get("description"):
         lines.append(f"  purpose: {plain(card['description'])[:600]}")
     lines.append(f"  features: {', '.join(card['features']) or 'linear chain'}")
-    lines.append(f"  chain: {' -> '.join(card['chain'])}")
+    lines.append(f"  chain: {' -> '.join(card['chain'][:40])}")
     lines.append("  wiring:")
     lines += [f"    {w}" for w in card["wiring"][:20]]
     if card["prompts"]:
-        lines.append("  prompt style:")
+        lines.append("  logic style:" if card.get("platform") == "automation" else "  prompt style:")
         lines += [f"    {p}" for p in card["prompts"]]
     return "\n".join(lines)
 
 
 def _search_text(card: dict) -> tuple[str, str]:
+    from kb import automation
+
+    words = automation.FEATURE_WORDS if card.get("platform") == "automation" else FEATURE_WORDS
     title = f"{card['name']} {' '.join(card['components'])} {' '.join(card['features'])}"
     body = " ".join(
         [card.get("description", ""), " ".join(card["chain"]), " ".join(card["prompts"])]
-        + [FEATURE_WORDS.get(f, "") for f in card["features"]]
+        + [words.get(f, "") for f in card["features"]]
     )
     return title, body
 
@@ -172,9 +175,12 @@ def all_cards() -> list[dict]:
     return list(store.snapshot().cards)
 
 
-def search(query: str, limit: int = 2, cards: list[dict] | None = None) -> list[dict]:
-    """The cards closest to the query, buildable ones only."""
-    pool = [c for c in (cards if cards is not None else all_cards()) if c.get("buildable")]
+def search(query: str, limit: int = 2, cards: list[dict] | None = None,
+           platform: str = "agentic") -> list[dict]:
+    """The cards closest to the query, buildable ones of that platform only
+    (agentic flows and automation workflows never teach each other)."""
+    pool = [c for c in (cards if cards is not None else all_cards())
+            if c.get("buildable") and c.get("platform", "agentic") == platform]
     terms = _terms(query)
     if not terms or not pool:
         return []

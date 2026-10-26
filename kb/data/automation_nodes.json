@@ -1,0 +1,504 @@
+{
+ "agent": {
+  "name": "agent",
+  "category": "agent",
+  "inputs": [
+   "input"
+  ],
+  "outputs": [
+   "success",
+   "error"
+  ],
+  "width": 96,
+  "height": 96,
+  "description": "An AI agent that can perform tasks using nodes as tools based on user input.",
+  "params": {
+   "systemPrompt": null,
+   "threadId": "1"
+  },
+  "seen_in": [],
+  "drag_handle": null,
+  "output_meta": {}
+ },
+ "cron": {
+  "name": "cron",
+  "category": "trigger",
+  "inputs": [],
+  "outputs": [
+   "success",
+   "error"
+  ],
+  "width": 64,
+  "height": 64,
+  "description": "Starts the workflow automatically on a schedule.",
+  "params": {
+   "schedule": "0 8 * * *",
+   "timezone": "Africa/Casablanca",
+   "cronExpression": "0 9 * * *"
+  },
+  "seen_in": [],
+  "drag_handle": null,
+  "output_meta": {}
+ },
+ "delay": {
+  "name": "delay",
+  "category": "utility",
+  "inputs": [
+   "input"
+  ],
+  "outputs": [
+   "success",
+   "error"
+  ],
+  "width": 64,
+  "height": 64,
+  "description": "Delays the emission of items from the source by a given timeout or until a given Date.",
+  "params": {
+   "duration": 20000
+  },
+  "seen_in": [],
+  "drag_handle": null,
+  "output_meta": {}
+ },
+ "function": {
+  "name": "function",
+  "category": "action",
+  "inputs": [
+   "input"
+  ],
+  "outputs": [
+   "success",
+   "error"
+  ],
+  "width": 64,
+  "height": 64,
+  "description": "Structures the raw sheet data for the AI Agent.",
+  "params": {
+   "code": null
+  },
+  "seen_in": [],
+  "drag_handle": null,
+  "output_meta": {}
+ },
+ "gmail": {
+  "name": "gmail",
+  "category": "action",
+  "inputs": [
+   "input"
+  ],
+  "outputs": [
+   "success",
+   "error"
+  ],
+  "width": 64,
+  "height": 64,
+  "description": "Sends personalized reminders to patients.",
+  "params": {
+   "operation": "send",
+   "bodyType": "html",
+   "clientId": null,
+   "clientSecret": null,
+   "redirectUri": null,
+   "refreshToken": null,
+   "to": null,
+   "html": {
+    "$expr": "output",
+    "node": "<label>",
+    "outputId": "success",
+    "path": "<field>"
+   },
+   "subject": {
+    "$expr": "output",
+    "node": "<label>",
+    "outputId": "success",
+    "path": "<field>"
+   }
+  },
+  "seen_in": [],
+  "drag_handle": null,
+  "output_meta": {}
+ },
+ "google-docs": {
+  "name": "google-docs",
+  "category": "action",
+  "inputs": [
+   "input"
+  ],
+  "outputs": [
+   "success",
+   "error"
+  ],
+  "width": 64,
+  "height": 64,
+  "description": "Create, read, and update Google Docs documents. Manage document content and formatting.",
+  "params": {
+   "operation": "createDocument",
+   "clientId": null,
+   "clientSecret": null,
+   "refreshToken": null,
+   "accessToken": null,
+   "documentTitle": null,
+   "documentId": null,
+   "batchUpdateRequests": {
+    "$expr": "output",
+    "node": "<label>",
+    "outputId": "success",
+    "path": "<field>"
+   },
+   "title": {
+    "$expr": "output",
+    "node": "<label>",
+    "outputId": "success",
+    "path": "<field>"
+   },
+   "content": {
+    "$expr": "output",
+    "node": "<label>",
+    "outputId": "success",
+    "path": "<field>"
+   }
+  },
+  "seen_in": [],
+  "drag_handle": null,
+  "output_meta": {}
+ },
+ "google-sheets-values": {
+  "name": "google-sheets-values",
+  "category": "action",
+  "inputs": [
+   "input"
+  ],
+  "outputs": [
+   "success",
+   "error"
+  ],
+  "width": 64,
+  "height": 64,
+  "description": "Value operations for Google Sheets (append/update/get)",
+  "params": {
+   "operation": "get",
+   "spreadsheetId": null,
+   "clientId": null,
+   "clientSecret": null,
+   "redirectUri": null,
+   "refreshToken": null,
+   "majorDimension": "ROWS",
+   "range": null,
+   "accessToken": null,
+   "values": {
+    "$expr": "output",
+    "node": "<label>",
+    "outputId": "success",
+    "path": "<field>"
+   }
+  },
+  "seen_in": [],
+  "drag_handle": null,
+  "output_meta": {}
+ },
+ "http-request": {
+  "name": "http-request",
+  "category": "action",
+  "inputs": [
+   "input"
+  ],
+  "outputs": [
+   "success",
+   "error"
+  ],
+  "width": 64,
+  "height": 64,
+  "description": "Performs an HTTP request to fetch raw RSS XML content.",
+  "params": {
+   "method": "GET",
+   "authType": "none",
+   "responseType": "text",
+   "url": null
+  },
+  "seen_in": [],
+  "drag_handle": null,
+  "output_meta": {}
+ },
+ "if-else": {
+  "name": "if-else",
+  "category": "utility",
+  "inputs": [
+   "input"
+  ],
+  "outputs": [
+   "true",
+   "false",
+   "error"
+  ],
+  "width": 64,
+  "height": 64,
+  "description": "Branches based on the missingRun boolean.",
+  "params": {
+   "condition": "input.missingRun === true"
+  },
+  "seen_in": [],
+  "drag_handle": null,
+  "output_meta": {}
+ },
+ "log": {
+  "name": "log",
+  "category": "display",
+  "inputs": [
+   "input"
+  ],
+  "outputs": [
+   "success"
+  ],
+  "width": 256,
+  "height": 100,
+  "description": "Logs the input data to the console.",
+  "params": {},
+  "seen_in": [],
+  "drag_handle": ".drag-handle__custom",
+  "output_meta": {
+   "success": {
+    "isConnectable": false
+   }
+  }
+ },
+ "loop": {
+  "name": "loop",
+  "category": "utility",
+  "inputs": [
+   "input",
+   "next"
+  ],
+  "outputs": [
+   "loop",
+   "done",
+   "error"
+  ],
+  "width": 64,
+  "height": 68,
+  "description": "Processes a list one batch at a time through a loop body, accumulating results, then emits them on `done`. Wire `loop → body → next`.",
+  "params": {
+   "batchSize": 1
+  },
+  "seen_in": [],
+  "drag_handle": null,
+  "output_meta": {}
+ },
+ "manual-trigger": {
+  "name": "manual-trigger",
+  "category": "trigger",
+  "inputs": [],
+  "outputs": [
+   "success",
+   "error"
+  ],
+  "width": 64,
+  "height": 64,
+  "description": "Triggers the workflow manually.",
+  "params": {},
+  "seen_in": [],
+  "drag_handle": null,
+  "output_meta": {}
+ },
+ "merge": {
+  "name": "merge",
+  "category": "utility",
+  "inputs": [
+   "input1",
+   "input2"
+  ],
+  "outputs": [
+   "success",
+   "error"
+  ],
+  "width": 64,
+  "height": 64,
+  "description": "Merges multiple inputs using zip or combineLatest strategy.",
+  "params": {
+   "strategy": "combineLatest",
+   "mergeMode": "append"
+  },
+  "seen_in": [],
+  "drag_handle": null,
+  "output_meta": {}
+ },
+ "openai-llm": {
+  "name": "openai-llm",
+  "category": "agent-llm",
+  "inputs": [
+   "input"
+  ],
+  "outputs": [
+   "success",
+   "error"
+  ],
+  "width": 64,
+  "height": 64,
+  "description": "A node that uses OpenAI's LLM models.",
+  "params": {
+   "apiKey": null,
+   "temperature": 1,
+   "model": "gpt-4o-mini"
+  },
+  "seen_in": [],
+  "drag_handle": null,
+  "output_meta": {}
+ },
+ "parse-xml": {
+  "name": "parse-xml",
+  "category": "action",
+  "inputs": [
+   "input"
+  ],
+  "outputs": [
+   "success",
+   "error"
+  ],
+  "width": 64,
+  "height": 64,
+  "description": "Parse XML string to JSON object.",
+  "params": {
+   "data": {
+    "$expr": "output",
+    "node": "<label>",
+    "outputId": "success",
+    "path": "<field>"
+   }
+  },
+  "seen_in": [],
+  "drag_handle": null,
+  "output_meta": {}
+ },
+ "postgres-action": {
+  "name": "postgres-action",
+  "category": "action",
+  "inputs": [
+   "input"
+  ],
+  "outputs": [
+   "success",
+   "error"
+  ],
+  "width": 64,
+  "height": 64,
+  "description": "Execute PostgreSQL operations (select, insert, update, delete)",
+  "params": {
+   "operation": "Execute SQL query",
+   "user": null,
+   "host": null,
+   "port": null,
+   "password": null,
+   "database": null,
+   "tableName": null,
+   "ssl": true,
+   "executeQueryParams": {
+    "query": {
+     "$expr": "output",
+     "node": "<label>",
+     "outputId": "success"
+    },
+    "acknowledgeRisk": true
+   }
+  },
+  "seen_in": [],
+  "drag_handle": null,
+  "output_meta": {}
+ },
+ "respond-to-webhook": {
+  "name": "respond-to-webhook",
+  "category": "action",
+  "inputs": [
+   "input"
+  ],
+  "outputs": [
+   "success"
+  ],
+  "width": 64,
+  "height": 64,
+  "description": "Return a custom HTTP response to the webhook caller.",
+  "params": {
+   "status": 403,
+   "headers": {
+    "Content-Type": "application/json",
+    "Access-Control-Allow-Origin": "*"
+   },
+   "body": {
+    "$expr": "output",
+    "node": "<label>",
+    "outputId": "success"
+   }
+  },
+  "seen_in": [],
+  "drag_handle": null,
+  "output_meta": {
+   "success": {
+    "isConnectable": false
+   }
+  }
+ },
+ "slack-action": {
+  "name": "slack-action",
+  "category": "action",
+  "inputs": [
+   "input"
+  ],
+  "outputs": [
+   "success",
+   "error"
+  ],
+  "width": 64,
+  "height": 64,
+  "description": "Alerts clinical staff of high-risk no-shows.",
+  "params": {
+   "operation": "message",
+   "channel": null,
+   "credentials": null,
+   "token": null,
+   "messageOperation": "send",
+   "messageChannelId": null,
+   "text": {
+    "$expr": "output",
+    "node": "<label>",
+    "outputId": "success",
+    "path": "<field>"
+   },
+   "method": "POST",
+   "url": null,
+   "headers": {},
+   "body": {
+    "channel": "#hr-alerts",
+    "text": {
+     "$expr": "output",
+     "node": "<label>",
+     "outputId": "success",
+     "path": "<field>"
+    }
+   }
+  },
+  "seen_in": [],
+  "drag_handle": null,
+  "output_meta": {}
+ },
+ "webhook": {
+  "name": "webhook",
+  "category": "trigger",
+  "inputs": [],
+  "outputs": [
+   "success",
+   "error"
+  ],
+  "width": 64,
+  "height": 64,
+  "description": "Triggers workflow on incoming HTTP requests",
+  "params": {
+   "method": "post",
+   "auth": {
+    "type": "none"
+   },
+   "respondType": "immediate",
+   "path": null
+  },
+  "seen_in": [],
+  "drag_handle": null,
+  "output_meta": {}
+ }
+}
