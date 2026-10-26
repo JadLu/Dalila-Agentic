@@ -30,6 +30,10 @@ def main() -> int:
         return 1
 
     manifest = json.loads((SRC / "manifest.json").read_text(encoding="utf-8"))
+    # The Store refuses the upload past this length.
+    if len(manifest.get("description", "")) > 132:
+        print(f"manifest description is {len(manifest['description'])} characters; the Store allows 132")
+        return 1
     # Ship only the hosts the released extension talks to: the platform and this
     # one server. The local-dev entries and the *.up.railway.app wildcard are for
     # development, and the Chrome Web Store review rejects unneeded permissions.

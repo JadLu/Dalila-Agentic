@@ -1,3 +1,7 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
 # Dalila — LangGraph Flow Assistant
 
 ## Overview
@@ -10,7 +14,7 @@
 LangGraph/
 ├── app/                    # FastAPI backend + LangGraph agents
 │   ├── agents/
-│   │   ├── hierarchy.py    # 8-node supervisor graph (design route)
+│   │   ├── hierarchy.py    # 9-node supervisor graph (design route)
 │   │   └── monitor.py      # Error monitor: failing lint passes → Supabase agent_errors (write-only)
 │   ├── config.py           # OpenAI API keys, model selection
 │   ├── files.py            # PDF/DOCX/text extraction
@@ -111,18 +115,19 @@ ACCESS_TOKENS=...                        # service gate
 - **Deploy**: single instance (the limits and flow cache are per process); Railway refuses to start without `ACCESS_TOKENS`, `SESSION_PEPPER` and `CHAT_DATABASE_URL`. See DEPLOY.md.
 
 ### Models (`app/config.py`)
-Each agent has its own model via `get_llm(agent, ...)`: supervisor, converse and reply use `OPENAI_MODEL` (`gpt-4o`); planner and matcher default to `gpt-6-sol`. Override any with `MODEL_SUPERVISOR` / `MODEL_CONVERSE` / `MODEL_PLANNER` / `MODEL_MATCHER` / `MODEL_REPLY`. The GPT-5/GPT-6/o-series reject any `temperature` but the default, so `get_llm` omits it for those families. `/api/health` lists the active models.
+Each agent has its own model via `get_llm(agent, ...)`: supervisor, converse and reply use `OPENAI_MODEL` (`gpt-4o`); clarifier, planner and matcher default to `gpt-6-sol`. Override any with `MODEL_SUPERVISOR` / `MODEL_CONVERSE` / `MODEL_CLARIFIER` / `MODEL_PLANNER` / `MODEL_MATCHER` / `MODEL_REPLY` (and the error monitor's triage with `MODEL_MONITOR`). The GPT-5/GPT-6/o-series reject any `temperature` but the default, so `get_llm` omits it for those families. `/api/health` lists the active models.
 
 ### LangGraph Hierarchy (`app/agents/hierarchy.py`)
-Eight nodes orchestrate the design pipeline:
+Nine nodes (`build_flow_graph`): `supervisor → converse → END`, or `supervisor → clarify → (END | planner → matcher → assembler → linter → (reply | repair → matcher))`:
 1. **supervisor** — Routes to converse or design based on the request (or forced mode), and picks the platform (agentic or automation)
 2. **converse** — Q&A with KB tools (lookup, archetypes, doc search)
-3. **planner** — Designs the stages from scratch for the request, informed by the closest pattern cards and Langflow docs (`base_archetype` only when a reference agent is named)
-4. **matcher** — Generates component IR (nodes + edges)
-5. **assembler** — Deterministic IR → platform JSON
-6. **linter** — Validates (19 rules: empty flow, orphan nodes, type mismatch, fan-in, router routes, model-node roles, etc.) plus the business-logic gate below
-7. **repair** — Increments counter; loops back to matcher on lint failure (max 2 repairs)
-8. **reply** — Summarizes the built flow in the user's language
+3. **clarify** — Scores the spec and asks questions until it is ≥90% sure (see "Clarify Before Building")
+4. **planner** — Designs the stages from scratch for the request, informed by the closest pattern cards and Langflow docs (`base_archetype` only when a reference agent is named)
+5. **matcher** — Generates component IR (nodes + edges)
+6. **assembler** — Deterministic IR → platform JSON
+7. **linter** — Validates (19 rules: empty flow, orphan nodes, type mismatch, fan-in, router routes, model-node roles, etc.) plus the business-logic gate below
+8. **repair** — Increments counter; loops back to matcher on lint failure (max 2 repairs)
+9. **reply** — Summarizes the built flow in the user's language
 
 ### Error Monitor (`app/agents/monitor.py`)
 A watcher outside the graph: `_run_stream` hands every node update to a `TurnMonitor`, so `hierarchy.py` knows nothing of it.
@@ -301,7 +306,8 @@ The IR → JSON conversion is pure Python, never an LLM. This preserves exact ed
 ## Running Locally
 
 ```bash
-# Install dependencies
+# Install dependencies (Python 3.12, pinned by .python-version; the repo's
+# virtualenv is .venv, so `.venv/bin/python scripts/...` when it is not active)
 pip install -r requirements.txt
 
 # Configure
@@ -321,6 +327,11 @@ uvicorn app.server:app --port 8000
 ```
 
 ## Testing
+
+There is no pytest, linter or build step. Each test is a standalone script run from the repo root: it prints `PASS`/`FAIL` per check and stops at the first failure (exit 1). To run one test, run its script. Three kinds:
+- **Offline** (no network, no model): `test_catalog`, `test_automation`, `test_langflow_docs`, `test_monitor`.
+- **Marketplace** (read the published flows through `scripts/fixtures.py`): `test_roundtrip`, `test_linter`, `test_generic`, `test_server`, `test_store`. Exit **2** = NOT READY, not a failure: the marketplace cannot supply what the test needs (owner not verified, `[REDACTED]` fields, unreachable).
+- **Live models** (spend OpenAI credit): `test_hierarchy`, `test_clarify`, `test_edit`, `test_language`, `test_automation_live`. Pipeline tests set `CLARIFY_THRESHOLD=0` to skip the clarify gate.
 
 ```bash
 # Tests read the live marketplace (SUPABASE_* in .env). Exit 2 = NOT READY: no
@@ -360,7 +371,18 @@ python scripts/test_monitor.py
 
 # End-to-end hierarchy tests
 python scripts/test_hierarchy.py
+
+# Live: clarify gate (vague, detailed, answers, "ok", round cap, Darija), editing
+# a built flow, language detection; offline: Langflow docs search
+python scripts/test_clarify.py
+python scripts/test_edit.py
+python scripts/test_language.py
+python scripts/test_langflow_docs.py
 ```
+
+## Deploying
+
+Railway deploys `master` (`railway.json`: start command, `/api/health` check); see DEPLOY.md. Work lands on a feature branch and reaches `master` through a GitHub pull request, so a change is live only once its PR is merged. Supabase schema changes (`supabase/*.sql`) are run by hand in the SQL editor before the merge. `python scripts/make_tokens.py 20` makes `ACCESS_TOKENS`; `python scripts/package_extension.py <server url>` writes `dist/dalila-extension.zip` with that URL baked in.
 
 ## Troubleshooting
 
@@ -394,9 +416,3 @@ python scripts/test_hierarchy.py
 | No rows in `agent_errors` / `agent_successes` | Migration not run, anon lost INSERT, or `ERROR_LOG=off` | Run `supabase/agent_errors.sql` / `agent_successes.sql`; uvicorn logs `error monitor: record failed: <type>` (or `success record failed`) |
 | "Insert" disabled on the flow card | Card built for the other platform | Open that canvas (or Download JSON and import it there) |
 | Automation flow listed under `notes` in `/api/flows/status` | `flow_type` disagrees with the JSON | Fix `flow_type`; Dalila already uses the JSON's platform |
-
----
-
-**Last updated:** October 26, 2026  
-**Version:** 0.1.0 (Phase 3: Hierarchy + Phase 4: Extension)  
-**Author:** Claude Haiku 4.5
