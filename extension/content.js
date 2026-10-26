@@ -3,7 +3,9 @@
  *
  * Talks to the LangGraph server through the background worker and inserts a
  * finished flow into the platform by creating it through the platform's own
- * API, using the session the user is already logged in with.
+ * API, using the session the user is already logged in with. Runs on both
+ * canvases: agentic flows (Langflow, /api/v1/flows) and automation workflows
+ * (F-Automation, /graphs); each turn tells the server which one is open.
  */
 
 (() => {
@@ -416,7 +418,13 @@
       } else if (ev.type === "lint") {
         addLint(ev);
       } else if (ev.type === "flow_json") {
-        addFlowCard(ev.payload);
+        // The JSON says which platform it is for; an older server sends no
+        // platform and can only build agentic flows.
+        const kind = Array.isArray(ev.payload?.connections) ? "automation" : "agentic";
+        addFlowCard(ev.payload, kind);
+        if (!ev.platform && pagePlatform() === "automation") {
+          addBubble("bot error", "The Dalila server you are connected to is out of date: it cannot build automation workflows yet. Redeploy it (or point the extension settings at an updated server), then ask again.");
+        }
       } else if (ev.type === "error") {
         addBubble("bot error", ev.message);
       } else if (ev.type === "done") {
@@ -438,7 +446,7 @@
       setBusy(false);
     });
 
-    port.postMessage({ type: "send", message: text, threadId, mode, files });
+    port.postMessage({ type: "send", message: text, threadId, mode, files, platform: pagePlatform() });
   }
 
   function setBusy(value) {
@@ -514,16 +522,33 @@
     scroll();
   }
 
-  function addFlowCard(flow) {
-    const nodes = flow?.data?.nodes?.length ?? 0;
-    const edges = flow?.data?.edges?.length ?? 0;
+  // Which canvas this page is: the agentic one (Langflow, /flow) or the
+  // automation one (F-Automation, stg-orch…/automation). Sent with every turn
+  // so Dalila builds for the canvas the user is on.
+  function pagePlatform() {
+    if (/(^|\.)stg-orch\.|(^|\.)orch\./.test(location.hostname) || location.pathname.startsWith("/automation")) {
+      return "automation";
+    }
+    if (/agentic/.test(location.hostname) || location.pathname.startsWith("/flow")) return "agentic";
+    return null;
+  }
+
+  const CANVAS = {
+    agentic: "the agentic canvas (stg-agentic.abafusion.ai)",
+    automation: "the automation canvas (stg-orch.abafusion.ai/automation)",
+  };
+
+  function addFlowCard(flow, kind = "agentic") {
+    const automation = kind === "automation";
+    const nodes = (automation ? flow?.nodes : flow?.data?.nodes)?.length ?? 0;
+    const edges = (automation ? flow?.connections : flow?.data?.edges)?.length ?? 0;
 
     const card = document.createElement("div");
     card.className = "msg card";
     const title = document.createElement("b");
-    title.textContent = flow.name || "Untitled flow";
+    title.textContent = flow.name || (automation ? "Untitled workflow" : "Untitled flow");
     const meta = document.createElement("small");
-    meta.textContent = `${nodes} nodes · ${edges} edges`;
+    meta.textContent = `${automation ? "Automation workflow" : "Agentic flow"} · ${nodes} nodes · ${edges} ${automation ? "connections" : "edges"}`;
 
     const actions = document.createElement("div");
     actions.className = "actions";
@@ -539,16 +564,18 @@
     const result = document.createElement("div");
     result.className = "result";
 
+    // Same structure as the exports each platform produces (an automation
+    // export is a list of graphs), so the file imports like any of them.
+    const exported = () => JSON.stringify(automation ? [flow] : flow, null, 2);
+
     copy.onclick = async () => {
-      await navigator.clipboard.writeText(JSON.stringify(flow, null, 2));
+      await navigator.clipboard.writeText(exported());
       copy.textContent = "Copied";
       setTimeout(() => (copy.textContent = "Copy JSON"), 1200);
     };
 
-    // Same structure as the flow exports the platform itself produces, so the
-    // file imports like any of them.
     download.onclick = () => {
-      const blob = new Blob([JSON.stringify(flow, null, 2)], { type: "application/json" });
+      const blob = new Blob([exported()], { type: "application/json" });
       const link = document.createElement("a");
       link.href = URL.createObjectURL(blob);
       link.download = `${(flow.name || "flow").replace(/[\\/:*?"<>|]+/g, " ").trim()}.json`;
@@ -556,13 +583,21 @@
       setTimeout(() => URL.revokeObjectURL(link.href), 1000);
     };
 
+    if (pagePlatform() !== kind) {
+      // Each platform only accepts its own format: inserting here would fail.
+      insert.disabled = true;
+      result.textContent = `Built for ${CANVAS[kind]}. Open it there and ask again to insert, or use Download JSON and import it.`;
+    }
+
     insert.onclick = async () => {
       insert.disabled = true;
       result.className = "result";
-      const openId = openFlowId();
-      result.textContent = openId ? "Adding the flow to this canvas…" : "Creating the flow on the platform…";
+      const openId = automation ? openGraphId() : openFlowId();
+      result.textContent = openId ? "Adding the nodes to this canvas…" : "Creating it on the platform…";
       try {
-        const saved = openId ? await addToOpenFlow(openId, flow) : await createFlow(flow);
+        const saved = automation
+          ? openId ? await addToOpenGraph(openId, flow) : await createGraph(flow)
+          : openId ? await addToOpenFlow(openId, flow) : await createFlow(flow);
         result.className = "result ok";
         result.textContent = openId
           ? `Added ${nodes} nodes to this canvas. Reloading…`
@@ -570,7 +605,7 @@
         // The canvas only shows what the platform saved after a reload. With a
         // flow open, the URL stays the same; the chat comes back via restoreThread().
         setTimeout(() => {
-          if (!openId && saved.id) location.assign(`/flow/${saved.id}`);
+          if (!openId && saved.id) location.assign(automation ? `/automation/${encodeURIComponent(saved.id)}` : `/flow/${saved.id}`);
           else location.reload();
         }, 1000);
       } catch (err) {
@@ -707,6 +742,144 @@
     const kept = created?.data?.nodes?.length;
     if (created?.data && kept !== flow.data.nodes.length) {
       throw new Error(`the platform created "${created.name || flow.name}" but kept ${kept ?? 0} of ${flow.data.nodes.length} nodes`);
+    }
+    return created;
+  }
+
+  // ------------------------------------------------------------ automation ---
+  // The automation canvas (F-Automation) has its own API: /graphs, under the
+  // VITE_AUTOMATION_API_URL its page loads from /config.js, authenticated by the
+  // platform's session cookie. Same calls as its editor: GET and PATCH
+  // /graphs/<id> to add to the open workflow, POST /graphs to create one.
+  let orchBase = null;
+  async function orchApiBase() {
+    if (orchBase) return orchBase;
+    let base = `${location.origin}/api`;
+    try {
+      const config = await (await fetch("/config.js", { credentials: "include" })).text();
+      const found = config.match(/VITE_AUTOMATION_API_URL:\s*"([^"]+)"/);
+      if (found) base = found[1];
+    } catch {
+      // keep the default
+    }
+    orchBase = base.replace(/\/$/, "");
+    return orchBase;
+  }
+
+  async function orch(path, init = {}) {
+    if (!alive()) throw new Error("the extension was reloaded — refresh this page first");
+    const res = await fetch(`${await orchApiBase()}${path}`, {
+      ...init,
+      headers: { "Content-Type": "application/json" },
+      credentials: "include",
+    });
+    if (res.status === 401) {
+      throw new Error("your platform session has expired — reload this page to sign in again, then retry");
+    }
+    return res;
+  }
+
+  // The workflow open on the automation canvas: /automation/<id>.
+  function openGraphId() {
+    const match = location.pathname.match(/^\/automation\/([^/?#]+)/);
+    if (!match || ["workers", "new"].includes(match[1])) return null;
+    return decodeURIComponent(match[1]);
+  }
+
+  const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+  // Nodes read each other by label ({"$expr": …, "node": <label>} and
+  // outputs?.['<label>'] in code), so a label the open workflow already uses is
+  // renamed, and every reference to it in the inserted nodes follows.
+  function relabel(nodes, taken) {
+    const renames = new Map();
+    for (const node of nodes) {
+      const label = node.data.label;
+      if (!taken.has(label)) {
+        taken.add(label);
+        continue;
+      }
+      let n = 2;
+      while (taken.has(`${label} ${n}`)) n++;
+      renames.set(label, `${label} ${n}`);
+      taken.add(`${label} ${n}`);
+    }
+    if (!renames.size) return nodes;
+    const fix = (value) => {
+      if (Array.isArray(value)) return value.map(fix);
+      if (value && typeof value === "object") {
+        const out = {};
+        for (const [k, v] of Object.entries(value)) out[k] = fix(v);
+        if (out.$expr && renames.has(out.node)) out.node = renames.get(out.node);
+        return out;
+      }
+      if (typeof value === "string") {
+        let text = value;
+        for (const [from, to] of renames) {
+          const q = escapeRegExp(from);
+          text = text.replace(new RegExp(`(outputs\\??\\.?\\[\\s*)(['"])${q}\\2`, "g"), `$1$2${to}$2`);
+          if (/^[A-Za-z_$][\w$]*$/.test(from)) {
+            text = text.replace(new RegExp(`(outputs\\??\\.)${q}\\b`, "g"), `outputs?.['${to}']`);
+          }
+        }
+        return text;
+      }
+      return value;
+    };
+    return nodes.map((node) => ({
+      ...node,
+      data: {
+        ...node.data,
+        label: renames.get(node.data.label) || node.data.label,
+        parameters: fix(node.data.parameters || {}),
+      },
+    }));
+  }
+
+  async function addToOpenGraph(graphId, flow) {
+    const res = await orch(`/graphs/${encodeURIComponent(graphId)}`);
+    if (!res.ok) throw await failure(res);
+    const current = await res.json();
+    const oldNodes = current.nodes || [];
+    const oldConnections = current.connections || [];
+
+    const taken = new Set(oldNodes.map((n) => n.id));
+    const clash = (flow.nodes || []).find((n) => taken.has(n.id));
+    if (clash) throw new Error(`this workflow already has a node "${clash.id}"`);
+
+    let added = relabel(flow.nodes, new Set(oldNodes.map((n) => n.data?.label)));
+    if (oldNodes.length) {
+      const bottom = Math.max(...oldNodes.map((n) => (n.position?.y || 0) + (n.height || 64)));
+      const top = Math.min(...added.map((n) => n.position?.y || 0));
+      const dy = bottom + 200 - top;
+      added = added.map((n) => ({ ...n, position: { x: n.position?.x || 0, y: (n.position?.y || 0) + dy } }));
+    }
+
+    // What the editor itself sends when it saves: the graph with new nodes and
+    // connections, its variables and secrets left out (they are kept as they are).
+    const body = { ...current, nodes: [...oldNodes, ...added], connections: [...oldConnections, ...flow.connections] };
+    delete body.variables;
+    delete body.secrets;
+    const saved = await orch(`/graphs/${encodeURIComponent(graphId)}`, { method: "PATCH", body: JSON.stringify(body) });
+    if (!saved.ok) throw await failure(saved);
+    const result = await saved.json().catch(() => ({}));
+    const kept = result?.nodes?.length;
+    if (kept !== undefined && kept !== oldNodes.length + added.length) {
+      throw new Error(`the platform saved ${kept} of ${oldNodes.length + added.length} nodes`);
+    }
+    return result;
+  }
+
+  async function createGraph(flow) {
+    const res = await orch("/graphs", {
+      method: "POST",
+      body: JSON.stringify({ name: flow.name, nodes: flow.nodes, connections: flow.connections, variables: {} }),
+    });
+    if (!res.ok) throw await failure(res);
+    const created = await res.json();
+    const kept = created?.nodes?.length;
+    if (kept !== undefined && kept !== flow.nodes.length) {
+      throw new Error(`the platform created "${created.name || flow.name}" but kept ${kept} of ${flow.nodes.length} nodes`);
     }
     return created;
   }

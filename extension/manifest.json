@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Dalila",
   "version": "0.1.0",
-  "description": "Dalila — designs ABA Fusion flows from chat or a spec file and inserts them straight into the canvas.",
+  "description": "Dalila — designs ABA Fusion agentic flows and automation workflows from chat or a spec file and inserts them straight into the canvas.",
   "icons": {
     "16": "icons/icon16.png",
     "32": "icons/icon32.png",

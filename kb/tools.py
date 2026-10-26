@@ -9,7 +9,7 @@ import json
 
 from langchain_core.tools import tool
 
-from kb import archetypes, components, doc_search, langflow_docs
+from kb import archetypes, automation, components, doc_search, fai_guide, langflow_docs
 
 
 @tool
@@ -111,6 +111,50 @@ def search_langflow_docs(query: str) -> str:
     return json.dumps(hits, indent=1, ensure_ascii=False)
 
 
+@tool
+def search_automation_guide(query: str) -> str:
+    """Search the FAI Guide, the reference of the automation platform
+    (F-Automation, stg-orch.abafusion.ai/automation): which documented node fits
+    a job (triggers, actions and connectors, AI, orchestration), with its goal,
+    configuration, expected result and pitfalls. Write the query in English."""
+    hits = fai_guide.search(query, limit=4)
+    if not hits:
+        return f"No documented automation node matched '{query}'."
+    return "\n\n".join(fai_guide.section_text(h) for h in hits)
+
+
+@tool
+def lookup_automation_node(name: str) -> str:
+    """Everything known about one automation node, by its node name (e.g.
+    'postgres-action', 'if-else', 'mqtt-publish') or its guide title (e.g.
+    'Webhook Trigger'): guide section, ports, and parameters as published
+    workflows set them."""
+    key = fai_guide.GUIDE_NODES.get(name, name).strip().lower()
+    spec = automation.spec(key)
+    if spec is None:
+        near = [n for n in automation.palette() if key in n][:10]
+        return f"No automation node '{name}'." + (f" Close names: {', '.join(near)}" if near else "")
+    guide = fai_guide.node(key)
+    parts = [automation.port_table([key])]
+    if guide:
+        parts.append(fai_guide.section_text(guide, max_chars=3000))
+    else:
+        parts.append(f"Not in the FAI Guide (palette group: {spec['group'] or 'unknown'}).")
+    return "\n\n".join(parts)
+
+
+@tool
+def list_automation_examples() -> str:
+    """The published automation workflows Dalila learns from, with their trigger
+    and node chain."""
+    from kb.patterns import all_cards
+
+    cards = [c for c in all_cards() if c.get("platform") == "automation"]
+    if not cards:
+        return "No automation workflow is published yet."
+    return "\n".join(f"- {c['name']}: {' -> '.join(c['chain'][:15])}" for c in cards)
+
+
 KB_TOOLS = [
     lookup_component,
     find_components,
@@ -121,4 +165,7 @@ KB_TOOLS = [
     explain_flow_template,
     search_platform_docs,
     search_langflow_docs,
+    search_automation_guide,
+    lookup_automation_node,
+    list_automation_examples,
 ]
