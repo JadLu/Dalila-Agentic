@@ -10,7 +10,8 @@
 LangGraph/
 ├── app/                    # FastAPI backend + LangGraph agents
 │   ├── agents/
-│   │   └── hierarchy.py    # 8-node supervisor graph (design route)
+│   │   ├── hierarchy.py    # 8-node supervisor graph (design route)
+│   │   └── monitor.py      # Error monitor: failing lint passes → Supabase agent_errors (write-only)
 │   ├── config.py           # OpenAI API keys, model selection
 │   ├── files.py            # PDF/DOCX/text extraction
 │   ├── server.py           # SSE streaming, /api/chat, /api/upload, sessions, chat store
@@ -63,7 +64,12 @@ LangGraph/
 │   ├── build_automation_nodes.py    # Rebuild kb/data/automation_nodes.json from exports on disk
 │   ├── test_automation.py  # Offline: detection, credential blanking, assembly, every automation lint rule
 │   ├── test_automation_live.py  # Live: platform routing + one automation build
+│   ├── test_monitor.py     # Offline: error monitor rows, anon insert-only write, never touches the turn
 │   └── test_hierarchy.py   # End-to-end agent tests
+│
+├── supabase/
+│   ├── agent_errors.sql    # Error log table + insert-only RLS (run once in the marketplace project)
+│   └── agent_successes.sql # Success table (start/finish timestamps), same access
 │
 └── context/                # Documentation only (flow exports live in the marketplace)
     ├── aba_fusion_assistant_project_context.md  # developer notes, never read by an agent
@@ -117,6 +123,15 @@ Eight nodes orchestrate the design pipeline:
 6. **linter** — Validates (19 rules: empty flow, orphan nodes, type mismatch, fan-in, router routes, model-node roles, etc.) plus the business-logic gate below
 7. **repair** — Increments counter; loops back to matcher on lint failure (max 2 repairs)
 8. **reply** — Summarizes the built flow in the user's language
+
+### Error Monitor (`app/agents/monitor.py`)
+A watcher outside the graph: `_run_stream` hands every node update to a `TurnMonitor`, so `hierarchy.py` knows nothing of it.
+- **What it records:** every lint pass that failed (a `linter` update with `ok: false`, or the assembler's `assembly failed`), including passes a later repair fixed: one row per error, with `attempt` (repair count), `fixed_later` (the turn's final lint was ok; null when the client left first), platform, node types, warning codes and a `fingerprint` (code + message with names and numbers stripped) for grouping repeats. Crashes and swallowed exceptions are not recorded.
+- **Triage:** one model call per turn (`MODEL_MONITOR`, default `OPENAI_MODEL`, kept out of `AGENT_MODELS` and `/api/health`) adds `likely_cause` and `blame` (planner, matcher, registry, assembler, linter_rule). It sees error codes, messages and component types only, never user text. If it fails, the rows are saved without a cause.
+- **Where:** the marketplace Supabase, table `agent_errors` (`supabase/agent_errors.sql`), written with the same anon key through `store._client()`, `Prefer: return=minimal`. RLS grants anon INSERT only: no SELECT, UPDATE, DELETE. The anon key is public, so anyone could insert junk rows; the CHECK constraints bound them. No owner key is stored, only a hash of the thread id.
+- **Dalila is blind to it:** write-only, nothing read back, cached, exposed or fed to an agent. Another service reads the table. It runs as a background task after the stream (also when the client disconnects) and never fails or delays a turn: failures are logged by exception type only. `ERROR_LOG=off` disables it.
+- **Successes:** a turn where every agent ran through to the reply with a flow built and a clean final lint writes one row to `agent_successes` (`supabase/agent_successes.sql`): `started_at` (the turn began) and `finished_at`, nothing else. A clarify-only turn, a question, a build still failing lint after the repairs, or a client gone before the final state was read records none.
+- Retention: anon cannot delete; the migration has an optional `pg_cron` job (90 days).
 
 ### Knowledge Base (`kb/`)
 Four tiers of lookup, all called by the converse agent's tools:
@@ -340,6 +355,9 @@ python scripts/test_automation.py
 # Automation, live models: platform routing + one webhook/agent/if-else build
 python scripts/test_automation_live.py
 
+# Error monitor, offline (no network, no model call)
+python scripts/test_monitor.py
+
 # End-to-end hierarchy tests
 python scripts/test_hierarchy.py
 ```
@@ -373,6 +391,7 @@ python scripts/test_hierarchy.py
 | Old conversations gone after deploy | Owners are sessions now (not token hashes), or `SESSION_PEPPER` changed | Expected; history is per session secret |
 | Every store read `401 permission denied for table workflows` | `anon` lost `SELECT` on `workflows`/`profiles` | Re-grant it on the marketplace (RLS still filters rows); never switch to a service key |
 | Automation workflow built as agentic (or the reverse) | Request fits the other canvas, or no canvas open | Say "automation workflow" / "agentic flow", or ask from the right canvas |
+| No rows in `agent_errors` / `agent_successes` | Migration not run, anon lost INSERT, or `ERROR_LOG=off` | Run `supabase/agent_errors.sql` / `agent_successes.sql`; uvicorn logs `error monitor: record failed: <type>` (or `success record failed`) |
 | "Insert" disabled on the flow card | Card built for the other platform | Open that canvas (or Download JSON and import it there) |
 | Automation flow listed under `notes` in `/api/flows/status` | `flow_type` disagrees with the JSON | Fix `flow_type`; Dalila already uses the JSON's platform |
 

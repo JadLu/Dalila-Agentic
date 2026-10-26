@@ -22,6 +22,12 @@ AGENT_MODELS = {
     "reply": os.getenv("MODEL_REPLY") or MODEL_NAME,
 }
 
+# The error monitor (app/agents/monitor.py): triages failing lint passes and
+# writes them to Supabase. Kept out of AGENT_MODELS so /api/health never mentions
+# it. ERROR_LOG=off stops recording (tests that must not write).
+MONITOR_MODEL = os.getenv("MODEL_MONITOR") or MODEL_NAME
+ERROR_LOG = os.getenv("ERROR_LOG", "on").strip().lower()
+
 # How sure (0-100) the clarifier must be of the spec before a flow is built;
 # below it, Dalila asks questions first. 0 builds immediately (used by the
 # pipeline tests).
