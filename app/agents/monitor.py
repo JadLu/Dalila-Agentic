@@ -8,12 +8,17 @@ rows are sent once, then dropped.
 Errors recorded: each linter pass that failed (and an assembly failure, which the
 assembler reports as a lint), including passes a later repair fixed. Each error is
 one row. No user text and no session/owner key is stored; the thread id is hashed.
+
+Successes (`agent_successes`, supabase/agent_successes.sql): a turn where the
+agents went all the way to the reply with a flow built and a clean final lint.
+The row holds its start and finish timestamps, nothing else.
 """
 
 import hashlib
 import logging
 import re
 import uuid
+from datetime import datetime, timezone
 from typing import Literal
 
 import httpx
@@ -27,6 +32,7 @@ from kb import store
 log = logging.getLogger("uvicorn.error")
 
 TABLE = "agent_errors"
+SUCCESS_TABLE = "agent_successes"
 MAX_MESSAGE = 2000
 MAX_ROWS = 200  # one turn: 3 passes of a badly broken flow stays well under this
 
@@ -76,8 +82,12 @@ class TurnMonitor:
         self.thread_key = thread_key
         self.passes: list[dict] = []
         self.attempt = 0
+        self.started_at = datetime.now(timezone.utc)
+        self.replied = False
 
     def observe(self, node: str, update) -> None:
+        if node == "reply":
+            self.replied = True
         if not isinstance(update, dict):
             return
         if node == "repair":
@@ -94,6 +104,14 @@ class TurnMonitor:
             "errors": list(lint.get("errors") or []),
             "warning_codes": sorted({w.get("code", "") for w in lint.get("warnings") or []} - {""}),
         })
+
+    def success(self, values: dict | None) -> dict | None:
+        """The success row, when every agent ran through to a built, lint-clean flow."""
+        if not (self.replied and values and values.get("flow_json")
+                and (values.get("lint") or {}).get("ok")):
+            return None
+        return {"started_at": self.started_at.isoformat(),
+                "finished_at": datetime.now(timezone.utc).isoformat()}
 
     def finish(self, values: dict | None) -> list[dict]:
         """One row per error, once the turn's final state is known."""
@@ -158,12 +176,13 @@ async def triage(rows: list[dict]) -> None:
             row["blame"] = cause.blame
 
 
-async def record(rows: list[dict], transport: httpx.AsyncBaseTransport | None = None) -> None:
+async def record(rows: list[dict], transport: httpx.AsyncBaseTransport | None = None,
+                 table: str = TABLE) -> None:
     """Insert the rows with the anon key. return=minimal: anon may not SELECT."""
     base, headers = store._client()
     async with httpx.AsyncClient(transport=transport, timeout=15) as client:
         res = await client.post(
-            base + TABLE, json=rows,
+            base + table, json=rows,
             headers={**headers, "Content-Type": "application/json", "Prefer": "return=minimal"},
         )
         res.raise_for_status()
@@ -171,18 +190,23 @@ async def record(rows: list[dict], transport: httpx.AsyncBaseTransport | None = 
 
 async def report(monitor: TurnMonitor, values: dict | None,
                  transport: httpx.AsyncBaseTransport | None = None) -> None:
-    """Triage and write a finished turn's errors. Never raises: the monitor must
-    not affect the turn it watches."""
+    """Write a finished turn's errors (triaged) and, if it built a flow, its
+    success. Never raises: the monitor must not affect the turn it watches."""
     if ERROR_LOG == "off":
         return
     try:
         rows = monitor.finish(values)
-        if not rows:
-            return
-        try:
-            await triage(rows)
-        except Exception as exc:  # rows are still worth saving without a cause
-            log.warning("error monitor: triage failed: %s", type(exc).__name__)
-        await record(rows, transport)
+        if rows:
+            try:
+                await triage(rows)
+            except Exception as exc:  # rows are still worth saving without a cause
+                log.warning("error monitor: triage failed: %s", type(exc).__name__)
+            await record(rows, transport)
     except Exception as exc:
         log.warning("error monitor: record failed: %s", type(exc).__name__)
+    try:
+        success = monitor.success(values)
+        if success:
+            await record([success], transport, SUCCESS_TABLE)
+    except Exception as exc:
+        log.warning("error monitor: success record failed: %s", type(exc).__name__)

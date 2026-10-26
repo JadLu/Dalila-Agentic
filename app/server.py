@@ -416,7 +416,7 @@ async def _run_stream(graph, config: dict, content: str, forced_route: str | Non
         yield _sse({"type": "error", "message": f"{type(exc).__name__}: {exc}"})
     finally:
         # After the stream (or a client that went away): the user never waits for it.
-        if watcher.passes:
+        if watcher.passes or watcher.replied:
             task = asyncio.create_task(monitor.report(watcher, values))
             _monitor_tasks.add(task)
             task.add_done_callback(_monitor_tasks.discard)

@@ -43,7 +43,7 @@ def lint(ok, *codes, summary="2 error(s)"):
 
 
 FINAL = {"ir": {"platform": "agentic", "nodes": [{"type": "ChatInput"}, {"type": "Agent"}]},
-         "lint": lint(True), "messages": [USER_TEXT]}
+         "lint": lint(True), "flow_json": {"data": {}}, "messages": [USER_TEXT]}
 
 UPDATES = [
     ("supervisor", {"route": "design"}),
@@ -122,7 +122,7 @@ def main() -> None:
     rec = Recorder()
     w, _ = watched()
     asyncio.run(monitor.report(w, FINAL, rec.transport))
-    check("one request per turn", len(rec.requests) == 1)
+    check("one request for the errors, one for the success", len(rec.requests) == 2)
     req = rec.requests[0]
     check("write-only: a POST to agent_errors", req.method == "POST"
           and req.url.path == "/rest/v1/agent_errors")
@@ -130,12 +130,26 @@ def main() -> None:
           and req.headers["Prefer"] == "return=minimal")
     sent = json.loads(req.content)
     check("triage fills cause and blame", sent[0]["blame"] == "matcher" and sent[0]["likely_cause"])
+    win = rec.requests[1]
+    success = json.loads(win.content)
+    check("success: a POST to agent_successes", win.method == "POST"
+          and win.url.path == "/rest/v1/agent_successes" and win.headers["Prefer"] == "return=minimal")
+    check("success holds timestamps only", len(success) == 1
+          and set(success[0]) == {"started_at", "finished_at"}
+          and success[0]["started_at"] <= success[0]["finished_at"])
+
+    check("no success when the final lint failed", w.success({**FINAL, "lint": lint(False, "x")}) is None)
+    check("no success without a flow", w.success({**FINAL, "flow_json": None}) is None)
+    check("no success when the client left first", w.success(None) is None)
+    asked = monitor.TurnMonitor(THREAD_KEY)
+    asked.observe("clarify", {"awaiting_answers": True})
+    check("no success for a turn that never reached the reply", asked.success(FINAL) is None)
 
     # A failing triage still records; a failing write never raises.
     monitor.triage = broken_triage
     rec = Recorder()
     asyncio.run(monitor.report(watched()[0], FINAL, rec.transport))
-    check("triage failure still records", len(rec.requests) == 1
+    check("triage failure still records", len(rec.requests) == 2
           and json.loads(rec.requests[0].content)[0]["blame"] == "unknown")
     asyncio.run(monitor.report(watched()[0], FINAL, Recorder(status=401).transport))
     check("record failure never raises", True)
@@ -158,8 +172,10 @@ def main() -> None:
 
 
 class FakeGraph:
+    updates = UPDATES
+
     async def astream(self, *_args, **_kwargs):
-        for node, update in UPDATES:
+        for node, update in self.updates:
             yield "updates", {node: update}
 
     async def aget_state(self, _config):
@@ -177,11 +193,20 @@ async def stream_check() -> None:
     config = {"configurable": {"thread_id": THREAD_KEY}}
     events = [json.loads(e[6:]) async for e in server._run_stream(FakeGraph(), config, USER_TEXT)]
     await asyncio.gather(*server._monitor_tasks)
-    monitor.report = real
     kinds = {e["type"] for e in events}
-    check("stream events unchanged", kinds == {"node", "lint", "done"} and events[-1]["type"] == "done")
+    check("stream events unchanged", kinds == {"node", "lint", "flow_json", "done"} and events[-1]["type"] == "done")
     check("no event carries error-log data", "fingerprint" not in json.dumps(events))
     check("the turn's passes were handed to the monitor", reported == [(2, FINAL)])
+
+    reported.clear()
+    clean = [("supervisor", {"route": "design"}), ("assembler", {"flow_json": {}, "lint": None}),
+             ("linter", {"lint": lint(True)}), ("reply", {"messages": []})]
+    FakeGraph.updates = clean
+    events = [e async for e in server._run_stream(FakeGraph(), config, USER_TEXT)]
+    await asyncio.gather(*server._monitor_tasks)
+    FakeGraph.updates = UPDATES
+    check("a clean build is handed over too (for its success)", len(reported) == 1 and reported[0][0] == 0)
+    monitor.report = real
 
 
 if __name__ == "__main__":
