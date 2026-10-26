@@ -43,6 +43,9 @@ def require_marketplace(components: bool = True) -> store.Snapshot:
     except store.StoreUnavailable as exc:
         print(f"[NOT READY] {exc}")
         raise SystemExit(2)
+    if snap.degraded:
+        print(f"[NOT READY] the marketplace cannot be read: {snap.degraded}")
+        raise SystemExit(2)
     if components and not snap.irs:
         print("[NOT READY] no published flow supplies components yet:")
         for f in snap.flows:

@@ -130,11 +130,23 @@ def main() -> int:
         state["fail"] = True
         check("database down: cached snapshot served", store.snapshot().stamp == ("b",))
         store._snapshot = None
+        degraded = store.snapshot()
+        check("no cache and no database: degraded, server still starts",
+              bool(degraded.degraded) and not degraded.cards and len(degraded.registry) > 300, degraded.degraded)
+        state["fail"] = False
+        check("database back: the next refresh harvests", store.snapshot().stamp == ("b",)
+              and not store.snapshot().degraded)
+
+        def misconfigured():
+            raise store.StoreUnavailable("SUPABASE_ANON_KEY is not an anon (publishable) key")
+
+        store._fetch_stamp = misconfigured
+        store._snapshot = None
         try:
             store.snapshot()
-            check("no cache and no database: StoreUnavailable", False)
+            check("misconfigured key with no cache: StoreUnavailable", False)
         except store.StoreUnavailable:
-            check("no cache and no database: StoreUnavailable", True)
+            check("misconfigured key with no cache: StoreUnavailable", True)
     finally:
         store._fetch_stamp, store._fetch_rows = real
         store._snapshot = None
