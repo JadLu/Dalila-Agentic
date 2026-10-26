@@ -18,6 +18,7 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from pydantic import BaseModel
 
 from app import sessions
+from app.agents import monitor
 from app.config import (
     ACCESS_TOKENS,
     AGENT_MODELS,
@@ -76,6 +77,8 @@ FILE_HEADER_RE = re.compile(r"^### File: (.+)$", re.MULTILINE)
 # (CHAT_DATABASE_URL, production) or, for local runs only, a SQLite file.
 _state: dict = {}
 _graphs: dict = {}
+# Error-monitor writes still in flight (a bare create_task can be garbage collected).
+_monitor_tasks: set = set()
 
 # The checkpointer writes the whole state (messages plus the built flow, which can
 # be ~50 KB) after every node, so a single design turn appends ~8 checkpoints of
@@ -358,6 +361,8 @@ async def _run_stream(graph, config: dict, content: str, forced_route: str | Non
                       platform: str | None = None):
     seen_node = None
     ran_nodes = set()
+    watcher = monitor.TurnMonitor(config["configurable"]["thread_id"])
+    values = None
     try:
         async for mode, chunk in graph.astream(
             {"messages": [HumanMessage(content=content)], "forced_route": forced_route,
@@ -368,6 +373,7 @@ async def _run_stream(graph, config: dict, content: str, forced_route: str | Non
             if mode == "updates":
                 for node, update in chunk.items():
                     ran_nodes.add(node)
+                    watcher.observe(node, update)
                     if node != seen_node:
                         seen_node = node
                         yield _sse({"type": "node", "name": node})
@@ -408,6 +414,12 @@ async def _run_stream(graph, config: dict, content: str, forced_route: str | Non
                 yield _sse({"type": "flow_json", "platform": built_for, "payload": values["flow_json"]})
     except Exception as exc:  # surface errors in the UI instead of a dead stream
         yield _sse({"type": "error", "message": f"{type(exc).__name__}: {exc}"})
+    finally:
+        # After the stream (or a client that went away): the user never waits for it.
+        if watcher.passes:
+            task = asyncio.create_task(monitor.report(watcher, values))
+            _monitor_tasks.add(task)
+            task.add_done_callback(_monitor_tasks.discard)
     await _prune(_state["checkpointer"], config["configurable"]["thread_id"])
     yield _sse({"type": "done"})
 
