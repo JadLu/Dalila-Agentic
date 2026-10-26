@@ -329,8 +329,7 @@ def privacy():
 @app.get("/api/health")
 def health():
     try:
-        store.snapshot()
-        flows = "ok"
+        flows = "degraded" if store.snapshot().degraded else "ok"
     except store.StoreUnavailable:
         flows = "unavailable"
     chat = "postgres" if CHAT_DATABASE_URL else "sqlite"

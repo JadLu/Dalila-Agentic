@@ -27,7 +27,11 @@ trusted ones give node shapes and reference IRs (credentials blanked).
 The snapshot is cached in memory. Every `FLOW_REFRESH_SECONDS` a cheap query
 (slugs, timestamps, owners' trust) decides whether to harvest again, so a newly
 published or edited workflow is picked up without a restart. If the database is
-unreachable, the last good snapshot keeps serving.
+unreachable, the last good snapshot keeps serving; with none yet, an empty
+*degraded* snapshot does (the Langflow catalog, the generic components and the
+frozen automation nodes, no published flows) and every refresh retries, so an
+outage or a revoked grant never takes the server down. A bad configuration (no
+key, a key that is not anon, plain http) still raises StoreUnavailable.
 
 `use_flows()` pins an in-memory set of flows instead (offline tests).
 """
@@ -69,6 +73,7 @@ class Snapshot:
     stamp: tuple = ()
     automation_specs: dict = field(default_factory=dict)  # node name -> shape seen in trusted automation flows
     automation_irs: dict = field(default_factory=dict)  # slug -> IR of each trusted automation flow
+    degraded: str = ""  # why the marketplace could not be read (empty when it was)
 
 
 def _setting(name: str) -> str:
@@ -296,12 +301,33 @@ def snapshot() -> Snapshot:
             if _snapshot is None or stamp != _snapshot.stamp:
                 _snapshot = build(_fetch_rows(trust), stamp)
                 log.info("flow store: %s", summary(_snapshot))
-        except Exception as exc:
+        except StoreUnavailable:
             if _snapshot is None:
-                raise StoreUnavailable(f"cannot load flows from the marketplace: {type(exc).__name__}") from exc
-            log.warning("flow store refresh failed, serving the cached flows: %s", type(exc).__name__)
+                raise  # misconfigured (no key, not an anon key): never run on it
+            log.warning("flow store misconfigured, serving the cached flows")
+        except Exception as exc:
+            reason = _failure(exc)
+            if _snapshot is None or _snapshot.degraded:
+                if _snapshot is None:
+                    log.error("flow store: cannot read the marketplace (%s); serving without published flows "
+                              "and retrying every %ss", reason, _refresh_seconds())
+                _snapshot = build([], stamp=("unavailable",))
+                _snapshot.degraded = reason
+            else:
+                log.warning("flow store refresh failed, serving the cached flows: %s", reason)
         _checked = time.monotonic()
         return _snapshot
+
+
+def _failure(exc: Exception) -> str:
+    """A short, secret-free reason for a failed read (shown in the status)."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        try:
+            detail = exc.response.json().get("message") or ""
+        except ValueError:
+            detail = ""
+        return f"HTTP {exc.response.status_code} {detail}".strip()
+    return type(exc).__name__
 
 
 def use_flows(rows: list[dict] | None) -> None:
@@ -323,4 +349,6 @@ def summary(snap: Snapshot | None = None) -> dict:
         "automation_node_types": len(snap.automation_specs),
         "skipped": [f"{f['slug']}: {f['skipped']}" for f in snap.flows if f.get("skipped")],
         "notes": [f"{f['slug']}: {f['note']}" for f in snap.flows if f.get("note")],
+        **({"degraded": f"marketplace unreadable ({snap.degraded}); no published flows in use"}
+           if snap.degraded else {}),
     }
