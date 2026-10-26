@@ -39,6 +39,9 @@
     <tr><td>Flows Dalila builds for you</td>
         <td>The Dalila server; inserted into ABA Fusion only when you click "Insert into canvas"</td>
         <td>Kept with your conversation</td></tr>
+    <tr><td>Build diagnostics: the validation errors a build ran into (error codes and messages, the component types used, a one-way hash of the conversation id) and, for each flow built successfully, its start and finish time</td>
+        <td>Dalila's diagnostics database; the error text and component types (never your messages) are sent to OpenAI to suggest a likely cause</td>
+        <td>Kept to find and fix recurring build errors; they contain none of your messages and nothing that identifies you</td></tr>
     <tr><td>An anonymous session key</td>
         <td>Stored only in your browser (extension local storage), sent to the Dalila server to keep your conversations separate from everyone else's</td>
         <td>Until you remove the extension or clear its data</td></tr>
@@ -65,7 +68,7 @@
 
   <h2>What Dalila does not do</h2>
   <ul>
-    <li>No analytics, advertising or tracking, and no reading of pages other than the ABA Fusion canvas.</li>
+    <li>No analytics, advertising or tracking of you, and no reading of pages other than the ABA Fusion canvas.</li>
     <li>No selling or sharing of your data, other than sending it to OpenAI as described above.</li>
     <li>No remote code: the extension runs only the code it was installed with.</li>
   </ul>
